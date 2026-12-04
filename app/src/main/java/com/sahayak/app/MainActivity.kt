@@ -80,6 +80,7 @@ class MainActivity : Activity() {
         whenButton.setOnClickListener { todoWhen.open() }
         findViewById<Button>(R.id.todoToday).setOnClickListener { todoWhen.today() }
         findViewById<Button>(R.id.todoTomorrow).setOnClickListener { todoWhen.tomorrow() }
+        findViewById<Button>(R.id.todoAnytime).setOnClickListener { todoWhen.anytime() }
         findViewById<Button>(R.id.todoShared).setOnClickListener { startActivity(Intent(this, SharedTodoActivity::class.java)) }
         findViewById<Button>(R.id.todoAdd).setOnClickListener {
             val input = findViewById<EditText>(R.id.todoInput)
@@ -355,7 +356,7 @@ class MainActivity : Activity() {
         box.removeAllViews()
         val pending = Todos.pending(this)
         val today = Todos.today(this)
-        val shown = if (todoOpen) pending else today
+        val shown = if (todoOpen) pending else today + pending.filter { Todos.anytime(it) }
         var group = ""
         shown.forEach { item ->
             val head = Todos.groupOf(item)
@@ -395,7 +396,7 @@ class MainActivity : Activity() {
             })
             box.addView(row)
         }
-        if (today.isEmpty() && !todoOpen) {
+        if (shown.isEmpty() && !todoOpen) {
             box.addView(TextView(this).apply { text = "Nothing for today."; textSize = 15f })
         }
         val hidden = pending.size - shown.size

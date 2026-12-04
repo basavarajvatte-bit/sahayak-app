@@ -17,6 +17,12 @@ object Todos {
     /** Doosre ki list ki copy is dibbe mein rehti hai (bhai ki list). Apni list ka dibba khaali naam "". */
     const val PEER = "peer"
 
+    /** add() mein at ki jagah: kaam kabhi bhi karna hai, koi din ya samay nahi. */
+    const val ANY = -1L
+
+    /** "Any time" wala kaam: kabhi Overdue nahi hota. */
+    fun anytime(item: JSONObject) = item.optBoolean("any", false)
+
     private fun prefs(context: Context, box: String) =
         context.getSharedPreferences(if (box.isEmpty()) PREFS else PREFS + "_" + box, Context.MODE_PRIVATE)
 
@@ -30,12 +36,12 @@ object Todos {
     fun all(context: Context, box: String = ""): List<JSONObject> = raw(context, box).filter { !it.optBoolean("del") }
 
     /** Baaki kaam, samay ke kram mein (bina tarikh wale aaj ke maane jaate hain). Koi ginti ki seema nahi. */
-    fun pending(context: Context, box: String = "") = all(context, box).filter { !it.optBoolean("done") }.sortedWith(compareBy({ dayStart(dueOf(it)) }, { timed(it).not() }, { dueOf(it) }))
+    fun pending(context: Context, box: String = "") = all(context, box).filter { !it.optBoolean("done") }.sortedWith(compareBy({ anytime(it) }, { dayStart(dueOf(it)) }, { timed(it).not() }, { dueOf(it) }))
 
     /** Sirf aaj ke (aur pichhle chhoote hue) kaam. Chhotu sirf yahi batata hai. */
     fun today(context: Context, now: Long = System.currentTimeMillis(), box: String = ""): List<JSONObject> {
         val end = dayStart(now) + DAY_MS
-        return pending(context, box).filter { dueOf(it, now) < end }
+        return pending(context, box).filter { !anytime(it) && dueOf(it, now) < end }
     }
 
     /** Kaam ki tarikh. Purane kaam (bina tarikh) aaj ke maane jaate hain. */
@@ -66,6 +72,7 @@ object Todos {
 
     /** List mein dikhane ke liye: "Today 5:30 PM", "Tomorrow", "Overdue · Fri 14 Nov 9:00 AM". */
     fun whenText(item: JSONObject, now: Long = System.currentTimeMillis()): String {
+        if (anytime(item)) return "Any time"
         val at = item.optLong("at", 0L)
         if (at <= 0L) return "Today"
         val late = if (timed(item)) at < now else dayStart(at) < dayStart(now)
@@ -74,6 +81,7 @@ object Todos {
 
     /** Group ki heading: Overdue, Today, Tomorrow, ya tarikh. */
     fun groupOf(item: JSONObject, now: Long = System.currentTimeMillis()): String {
+        if (anytime(item)) return "Any time"
         val at = dueOf(item, now)
         return if (dayStart(at) < dayStart(now)) "Overdue" else dayName(at, now)
     }
@@ -108,7 +116,7 @@ object Todos {
         if (clean.isEmpty()) return
         val item = JSONObject().put("id", UUID.randomUUID().toString().take(8)).put("text", clean).put("done", false)
             .put("mod", System.currentTimeMillis())
-        if (at > 0L) item.put("at", at).put("timed", timed)
+        if (at == ANY) item.put("any", true) else if (at > 0L) item.put("at", at).put("timed", timed)
         save(context, raw(context, box) + item, box)
         TodoSync.localChange(context, box, listOf(item))
     }

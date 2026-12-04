@@ -39,4 +39,11 @@ class TodosTest {
         assertEquals("Overdue", Todos.groupOf(missed, now))
         assertTrue(Todos.whenText(missed, now).startsWith("Overdue"))
     }
+
+    @Test fun anyTimeTaskIsNeverOverdue() {
+        val item = JSONObject().put("any", true)
+        assertEquals("Any time", Todos.whenText(item, now))
+        assertEquals("Any time", Todos.groupOf(item, now))
+        assertFalse(Todos.timed(item))
+    }
 }

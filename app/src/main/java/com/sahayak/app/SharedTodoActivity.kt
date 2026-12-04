@@ -199,6 +199,7 @@ class SharedTodoActivity : Activity() {
         val quick = LinearLayout(this)
         quick.addView(button("Today") { pick.today() }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         quick.addView(button("Tomorrow") { pick.tomorrow() }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        quick.addView(button("Any time") { pick.anytime() }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         add.addView(quick)
         add.addView(whenB)
         add.addView(button("➕ Add to $who's list") {

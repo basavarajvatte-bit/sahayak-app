@@ -26,8 +26,13 @@ class TodoPicker(private val context: Context, private val onChange: () -> Unit)
     var timed = false
         private set
 
+    /** true matlab kaam kabhi bhi karna hai (koi din nahi). */
+    var anyDay = false
+        private set
+
     /** Kaam ka samay ms mein (Add ke waqt). */
     fun at(): Long {
+        if (anyDay) return Todos.ANY
         if (!timed) return day + NOON
         return Calendar.getInstance().apply {
             timeInMillis = day
@@ -36,20 +41,29 @@ class TodoPicker(private val context: Context, private val onChange: () -> Unit)
         }.timeInMillis
     }
 
-    fun label(): String = "📅  " + Todos.dayName(day) + "  ·  " + (if (timed) Todos.clock(at()) else "Any time")
+    fun label(): String = if (anyDay) "📅  Any time (any day)" else "📅  " + Todos.dayName(day) + "  ·  " + (if (timed) Todos.clock(at()) else "No fixed time")
 
     fun today() {
+        anyDay = false
         day = Todos.dayStart(System.currentTimeMillis())
         onChange()
     }
 
     fun tomorrow() {
+        anyDay = false
         day = Todos.dayStart(System.currentTimeMillis()) + DAY
         onChange()
     }
 
-    /** Add ke baad wapas Today, Any time. */
+    fun anytime() {
+        anyDay = true
+        timed = false
+        onChange()
+    }
+
+    /** Add ke baad wapas Today, bina samay. */
     fun reset() {
+        anyDay = false
         day = Todos.dayStart(System.currentTimeMillis())
         timed = false
         onChange()
@@ -98,7 +112,7 @@ class TodoPicker(private val context: Context, private val onChange: () -> Unit)
         val noonWheel = wheel(arrayOf("AM", "PM"), if (startHour >= 12) 1 else 0, 1f)
         page.addView(wheels)
         val anyTime = CheckBox(context).apply {
-            text = "Any time (no fixed time)"
+            text = "No fixed time"
             textSize = 16f
             isChecked = !timed
         }
@@ -121,6 +135,7 @@ class TodoPicker(private val context: Context, private val onChange: () -> Unit)
             .setTitle("When?")
             .setView(page)
             .setPositiveButton("Set") { _, _ ->
+                anyDay = false
                 day = days[dayWheel.value]
                 timed = !anyTime.isChecked
                 if (timed) {
