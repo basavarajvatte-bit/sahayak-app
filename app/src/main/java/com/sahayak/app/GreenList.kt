@@ -52,6 +52,43 @@ object GreenList {
         }
     }
 
+    /** "5 of 6" wale group ka auto lock chalu hai? Har cap aur ginti ka alag. */
+    fun autoOn(c: Context, cap: Cap, count: Int) = prefs(c).getBoolean("auto_" + cap.id + "_" + count, false)
+
+    fun setAuto(c: Context, cap: Cap, count: Int, on: Boolean) =
+        prefs(c).edit().putBoolean("auto_" + cap.id + "_" + count, on).apply()
+
+    /**
+     * Jin group ka auto lock chalu hai, unke jo share abhi lock nahi hain unhe aaj ke bhaav par lock karo.
+     * Kuch karne ko na ho to khaali jawab.
+     */
+    @Synchronized
+    fun autoLock(c: Context, cap: Cap): String {
+        val rows = saved(c, cap)?.optJSONArray("rows") ?: return ""
+        var done = 0
+        var failed = 0
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val count = minOf(row.optInt("green"), MAX_GREEN)
+            if (!autoOn(c, cap, count)) continue
+            val ticker = row.optString("ticker")
+            val name = row.optString("name")
+            val have = Market.shares(c)
+            if (have.any { (ticker.isNotEmpty() && it.optString("symbol").substringBefore('.') == ticker) || it.optString("name") == name }) continue
+            val from = cap.label + " green scorecard: " + count + " of " + row.optInt("total") + " green"
+            val answer = try {
+                Market.lockSymbol(c, ticker, name, from, row.optString("slug"), row.optString("sector"))
+            } catch (e: org.json.JSONException) {
+                ""
+            }
+            if (answer.startsWith("Locked ")) done++ else failed++
+            // List bhar gayi to aage koshish bekaar
+            if (answer.startsWith("List is full")) return "Auto lock: $done locked. List is full. Remove one share first"
+        }
+        if (done == 0 && failed == 0) return ""
+        return "Auto lock: $done locked" + (if (failed > 0) ", $failed failed" else "")
+    }
+
     /** Sabse badi companies ka scorecard ek-ek karke dekho. Jawab user ko dikhane ke liye. */
     fun run(c: Context, cap: Cap): String {
         if (!busy.compareAndSet(false, true)) return "A list is already being made. Wait for it or tap Stop"
@@ -106,7 +143,10 @@ object GreenList {
             prefs(c).edit().putString("list_" + cap.id, JSONObject().put("at", System.currentTimeMillis()).put("checked", checked)
                 .put("rows", rows).toString()).apply()
             if (thin == checked) return "Tickertape gave only a part of the scorecard, so the list cannot be made. Send a screenshot of this"
-            return (if (stop) "Stopped. " else "") + cap.label + ": checked $checked companies. All green: $full"
+            progress = cap.label + ": auto lock"
+            val locks = if (stop) "" else autoLock(c, cap)
+            return (if (stop) "Stopped. " else "") + cap.label + ": checked $checked companies. All green: $full" +
+                (if (locks.isNotEmpty()) "\n" + locks else "")
         } catch (e: org.json.JSONException) {
             return "Something went wrong. Try again"
         } finally {

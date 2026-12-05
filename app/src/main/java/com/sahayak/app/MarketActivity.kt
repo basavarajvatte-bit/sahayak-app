@@ -405,6 +405,20 @@ class MarketActivity : Activity() {
         }.start()
     }
 
+    /** Tick lagate hi us group ke share lock karo. */
+    private fun autoLockNow(cap: GreenList.Cap) {
+        greenStatus.text = "Auto lock is running"
+        val app = applicationContext
+        Thread {
+            val answer = GreenList.autoLock(app, cap)
+            main.post {
+                if (isDestroyed) return@post
+                greenStatus.text = answer.ifEmpty { "Auto lock is on. No new share to lock" }
+                render()
+            }
+        }.start()
+    }
+
     private fun openGreen(row: org.json.JSONObject) {
         val slug = row.optString("slug")
         val code = row.optString("ticker")
@@ -453,6 +467,16 @@ class MarketActivity : Activity() {
             greenBox.addView(button((if (open) "▲ " else "▼ ") + count + " of " + GreenList.MAX_GREEN + " green  (" + group.size + ")") {
                 if (open) greenGroups.remove(count) else greenGroups.add(count)
                 render()
+            })
+            val cap = greenCap
+            val auto = GreenList.autoOn(this, cap, count)
+            greenBox.addView(CheckBox(this).apply {
+                text = "🔒 Auto lock all " + count + " of " + GreenList.MAX_GREEN + " shares"
+                isChecked = auto
+                setOnCheckedChangeListener { _, on ->
+                    GreenList.setAuto(this@MarketActivity, cap, count, on)
+                    if (on) autoLockNow(cap)
+                }
             })
             if (!open) continue
             if (group.isEmpty()) greenBox.addView(text("No share here right now.", 14f, false, GREY))
