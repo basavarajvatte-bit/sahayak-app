@@ -1,6 +1,7 @@
 package com.sahayak.app
 
 import android.app.Activity
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -19,6 +20,7 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
@@ -31,6 +33,7 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
@@ -40,6 +43,13 @@ import java.util.concurrent.Executors
 /**
  * Sahayak ka PDF viewer. Phone mein kahin bhi PDF kholo to "Open with" mein Sahayak aata hai.
  * Sahayak ke andar "📄 Open a PDF" se bhi file chun sakte ho. Pages upar-neeche scroll, zoom, share.
+ *
+ * Badi PDF (100 MB+, 1000+ pages) ke liye:
+ * - file ki poori copy nahi banti (seedha khulti hai), isliye pehla page turant dikhta hai
+ * - sirf wahi pages banate hain jo screen par hain; door gaye pages ki tasveer hat jaati hai
+ * - page ka size tab padhte hain jab wo page banta hai (1000 pages ek saath nahi padhte)
+ * - search ke liye text peeche, kam memory me padhte hain
+ * - pichhla page aur zoom yaad rehta hai
  */
 class PdfActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
@@ -50,7 +60,19 @@ class PdfActivity : Activity() {
     private var source: Uri? = null
     private var count = 0
     private var zoom = 1.0f
-    private var sizes = emptyList<Pair<Int, Int>>()
+
+    // Har page ka asli size (0 = abhi pata nahi). Pata na ho to pehle page jitna maanke dikhate hain.
+    private var pw = IntArray(0)
+    private var ph = IntArray(0)
+    private var defW = 612
+    private var defH = 792
+    private var relayoutPending = false
+
+    // Photo wali bhaari PDF: pehle dhundhli tasveer, phir saaf
+    private var heavy = false
+    private var resumeKey: String? = null
+    private var copySlot = 0
+
     private val cache = object : LruCache<String, Bitmap>(maxOf(16, (Runtime.getRuntime().maxMemory() / 1024 / 6).toInt())) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount / 1024
     }
@@ -59,12 +81,15 @@ class PdfActivity : Activity() {
     private lateinit var title: TextView
     private lateinit var pageText: TextView
     private lateinit var status: TextView
+    private lateinit var loading: ProgressBar
+    private lateinit var note: TextView
     private lateinit var zoomText: TextView
     private val adapter = Pages()
 
     // ----- Search -----
     private val indexer = Executors.newSingleThreadExecutor()
     @Volatile private var openId = 0
+    @Volatile private var indexLimited = false
     private val pageTexts = mutableListOf<String>()
     private val pageChars = mutableListOf<List<PdfLogic.Box?>>()
     private var indexDone = false
@@ -74,6 +99,7 @@ class PdfActivity : Activity() {
     private lateinit var searchField: EditText
     private lateinit var searchText: TextView
     private val searchSoon = Runnable { runSearch(false) }
+    private val hideNote = Runnable { if (::note.isInitialized) note.visibility = View.GONE }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -86,6 +112,10 @@ class PdfActivity : Activity() {
         setPadding(dp(10), 0, dp(10), 0)
         setOnClickListener { action() }
     }
+
+    /** Page ka size: pata ho to wahi, warna pehle page jitna. */
+    private fun sizeOf(i: Int): Pair<Int, Int> =
+        if (i in pw.indices && pw[i] > 0 && ph[i] > 0) pw[i] to ph[i] else defW to defH
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -162,13 +192,29 @@ class PdfActivity : Activity() {
         searchRow.addView(small("✕") { toggleSearch() })
         bar.addView(searchRow)
         page.addView(bar)
+        note = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(0xFF1F2937.toInt())
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            visibility = View.GONE
+        }
+        page.addView(note)
         status = TextView(this).apply {
             textSize = 16f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(dp(20), dp(40), dp(20), dp(20))
+            setPadding(dp(20), dp(40), dp(20), dp(12))
         }
         page.addView(status)
+        loading = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            isIndeterminate = true
+            visibility = View.GONE
+        }
+        page.addView(loading, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(10)).apply {
+            setMargins(dp(24), 0, dp(24), dp(12))
+        })
         scroller = HorizontalScrollView(this).apply { isFillViewport = true }
         list = ListView(this).apply {
             divider = null
@@ -239,35 +285,121 @@ class PdfActivity : Activity() {
         null
     } ?: uri.lastPathSegment
 
-    /** File ko pehle Sahayak ki apni jagah copy karo (kuch apps sirf ek baar padhne dete hain), phir kholo. */
+    /** File ka size (bytes), pata na ho to -1. */
+    private fun bytesOf(uri: Uri): Long = try {
+        contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L
+        } ?: -1L
+    } catch (e: RuntimeException) {
+        -1L
+    }
+
+    /**
+     * File ko seedha kholo (copy nahi), taaki badi PDF bhi turant khule.
+     * Agar wo app seedha padhne nahi deti, to hi Sahayak ki apni jagah copy karo (percent ke saath).
+     */
     private fun open(uri: Uri) {
+        saveResume()
         status.visibility = View.VISIBLE
         status.text = "PDF khul rahi hai…"
+        loading.isIndeterminate = true
+        loading.visibility = View.VISIBLE
+        note.visibility = View.GONE
         val name = nameOf(uri)
         title.text = PdfLogic.title(name)
         worker.execute {
-            val copy = File(cacheDir, "pdf/open.pdf")
             val answer: String? = try {
-                copy.parentFile?.mkdirs()
-                contentResolver.openInputStream(uri)?.use { input -> copy.outputStream().use { input.copyTo(it) } }
-                    ?: throw IOException("no stream")
-                val pfd = ParcelFileDescriptor.open(copy, ParcelFileDescriptor.MODE_READ_ONLY)
-                val r = PdfRenderer(pfd)
-                val list = (0 until r.pageCount).map { i -> r.openPage(i).use { it.width to it.height } }
+                var pfd: ParcelFileDescriptor? = null
+                var r: PdfRenderer? = null
+                var copy: File? = null
+                var bytes = -1L
+                val direct = try {
+                    contentResolver.openFileDescriptor(uri, "r")
+                } catch (e: Exception) {
+                    null
+                }
+                if (direct != null) {
+                    try {
+                        r = PdfRenderer(direct)
+                        pfd = direct
+                        bytes = direct.statSize
+                    } catch (e: SecurityException) {
+                        direct.close()
+                        throw e
+                    } catch (e: IllegalArgumentException) {
+                        direct.close() // seedha padhne layak nahi; copy se kholenge
+                    } catch (e: IOException) {
+                        direct.close()
+                    }
+                }
+                if (r == null) {
+                    val c = copyWithProgress(uri)
+                    copy = c
+                    val p = ParcelFileDescriptor.open(c, ParcelFileDescriptor.MODE_READ_ONLY)
+                    pfd = p
+                    try {
+                        r = PdfRenderer(p)
+                    } catch (e: Exception) {
+                        p.close()
+                        throw e
+                    }
+                    bytes = c.length()
+                }
+                val rr = r ?: throw IOException("no renderer")
+                val usedFd = pfd ?: throw IOException("no fd")
+                val n = rr.pageCount
+                if (n <= 0) {
+                    rr.close()
+                    usedFd.close()
+                    throw IOException("empty")
+                }
+                val first = try {
+                    rr.openPage(0).use { it.width to it.height }
+                } catch (e: Exception) {
+                    rr.close()
+                    usedFd.close()
+                    throw e
+                }
+                val localCopy = copy
                 main.post {
                     closeRenderer()
-                    fd = pfd
-                    renderer = r
-                    file = copy
+                    fd = usedFd
+                    renderer = rr
+                    file = localCopy
                     source = uri
-                    count = r.pageCount
-                    sizes = list
+                    count = n
+                    defW = first.first
+                    defH = first.second
+                    pw = IntArray(n).also { it[0] = first.first }
+                    ph = IntArray(n).also { it[0] = first.second }
+                    heavy = PdfLogic.isHeavy(bytes, n)
+                    indexLimited = false
                     cache.evictAll()
+                    // Naya PDF: zoom 100% se shuru
+                    zoom = 1.0f
+                    zoomText.text = "100%"
+                    list.layoutParams = list.layoutParams.apply { width = resources.displayMetrics.widthPixels }
+                    scroller.scrollTo(0, 0)
                     status.visibility = View.GONE
-                    pageText.text = PdfLogic.pageLabel(1, count)
+                    loading.visibility = View.GONE
+                    pageText.text = PdfLogic.pageLabel(1, n)
                     adapter.notifyDataSetChanged()
                     this.list.setSelection(0)
-                    startIndex(copy)
+                    // Pichhli baar kahan tak padha tha, wahin se kholo
+                    val key = PdfLogic.resumeKey(name, bytes)
+                    resumeKey = key
+                    val saved = PdfLogic.unpackResume(getSharedPreferences(PREFS, MODE_PRIVATE).getString(key, null))
+                    if (saved != null) {
+                        val savedPage = saved.first.coerceIn(0, n - 1)
+                        if (saved.second != 1.0f) setZoom(saved.second)
+                        this.list.setSelection(savedPage)
+                        pageText.text = PdfLogic.pageLabel(savedPage + 1, n)
+                    }
+                    showNote(
+                        if (saved != null && saved.first > 0) "Pichhli baar page ${saved.first + 1} tak padha tha. Wahin se khol di. Search peeche taiyaar ho raha hai."
+                        else "Page 1 dikh gaya. Baaki peeche taiyaar ho raha hai."
+                    )
+                    startIndex(localCopy, uri)
                 }
                 null
             } catch (e: SecurityException) {
@@ -276,12 +408,81 @@ class PdfActivity : Activity() {
                 "Ye PDF khul nahi payi. File kharab ho sakti hai, ya poori download nahi hui."
             } catch (e: RuntimeException) {
                 "Ye PDF khul nahi payi."
+            } catch (e: OutOfMemoryError) {
+                "Phone ki memory kam padh gayi. Dusre khule apps band karke dobara try karo."
             }
             if (answer != null) main.post {
                 status.visibility = View.VISIBLE
+                loading.visibility = View.GONE
                 status.text = answer
             }
         }
+    }
+
+    /** Phone ki cache me copy (alag-alag naam, taaki khuli hui purani PDF na bigde). Percent dikhata hai. */
+    private fun copyWithProgress(uri: Uri): File {
+        copySlot = (copySlot + 1) % 2
+        val out = File(cacheDir, "pdf/open$copySlot.pdf")
+        out.parentFile?.mkdirs()
+        val total = bytesOf(uri)
+        val input = try {
+            contentResolver.openInputStream(uri)
+        } catch (e: SecurityException) {
+            throw IOException("no permission")
+        }
+        if (input == null) throw IOException("no stream")
+        input.use { ins ->
+            out.outputStream().use { os ->
+                val buf = ByteArray(256 * 1024)
+                var done = 0L
+                var last = -1
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n < 0) break
+                    os.write(buf, 0, n)
+                    done += n
+                    if (total > 0) {
+                        val p = PdfLogic.percent(done, total)
+                        if (p != last) {
+                            last = p
+                            main.post {
+                                loading.isIndeterminate = false
+                                loading.progress = p
+                                status.text = "PDF phone me utar rahi hai… $p%"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun showNote(words: String) {
+        note.text = words
+        note.visibility = View.VISIBLE
+        main.removeCallbacks(hideNote)
+        main.postDelayed(hideNote, 6000)
+    }
+
+    /** Pichhla page aur zoom yaad rakho. */
+    private fun saveResume() {
+        val key = resumeKey ?: return
+        if (renderer == null || count <= 0) return
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putString(key, PdfLogic.packResume(list.firstVisiblePosition.coerceIn(0, count - 1), zoom))
+            .apply()
+    }
+
+    override fun onPause() {
+        saveResume()
+        super.onPause()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // Phone ki memory kam ho to purani page-tasveerein hata do (dikhne wale pages dobara ban jayenge)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) cache.evictAll()
     }
 
     /** Zoom badlo. fx, fy = jis jagah ungli ne double tap kiya (list ke andar); wahi jagah screen par wahin rahe. */
@@ -330,39 +531,98 @@ class PdfActivity : Activity() {
     }
 
     private fun closeRenderer() {
-        try {
-            renderer?.close()
-            fd?.close()
-        } catch (e: Exception) {
-            // Pehle hi band
+        synchronized(this) {
+            try {
+                renderer?.close()
+                fd?.close()
+            } catch (e: Exception) {
+                // Pehle hi band
+            }
+            renderer = null
+            fd = null
         }
-        renderer = null
-        fd = null
     }
 
     override fun onDestroy() {
         openId++
+        main.removeCallbacks(hideNote)
         indexer.shutdownNow()
         worker.shutdownNow()
-        synchronized(this) { closeRenderer() }
+        closeRenderer()
         super.onDestroy()
     }
 
-    /** Ek page ki tasveer banao (peeche ke dhaage par). PdfRenderer ek baar mein ek hi page kholne deta hai. */
+    /**
+     * Ek page ki tasveer banao (peeche ke dhaage par). PdfRenderer ek baar mein ek hi page kholne deta hai.
+     * Page ka asli size yahin pata chalta hai; pehle page se alag ho to list ko dobara naap dete hain.
+     */
     private fun render(index: Int, z: Float): Bitmap? = synchronized(this) {
         val r = renderer ?: return null
-        val (pw, ph) = sizes.getOrNull(index) ?: return null
-        val (w, h) = PdfLogic.bitmapSize(resources.displayMetrics.widthPixels - dp(8), z, pw, ph)
+        if (index !in pw.indices) return null
         return try {
-            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            bmp.eraseColor(Color.WHITE)
-            r.openPage(index).use { it.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY) }
-            bmp
+            r.openPage(index).use { page ->
+                if (pw[index] == 0) {
+                    pw[index] = page.width
+                    ph[index] = page.height
+                    if (page.width != defW || page.height != defH) relayoutSoon()
+                }
+                val (w, h) = PdfLogic.bitmapSize(resources.displayMetrics.widthPixels - dp(8), z, page.width, page.height)
+                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                bmp.eraseColor(Color.WHITE)
+                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                bmp
+            }
         } catch (e: OutOfMemoryError) {
             cache.evictAll()
             null
         } catch (e: RuntimeException) {
             null
+        }
+    }
+
+    /** Kisi page ka size pehle page se alag nikla: list ko ek baar dobara naapo (baar-baar nahi). */
+    private fun relayoutSoon() {
+        main.post {
+            if (relayoutPending) return@post
+            relayoutPending = true
+            main.postDelayed({
+                relayoutPending = false
+                adapter.notifyDataSetChanged()
+            }, 400)
+        }
+    }
+
+    /** Page banane ka kaam line me lagao. Page door chala gaya ho to chhod do. Photo wali PDF me pehle dhundhli tasveer. */
+    private fun queueRender(view: PageView, position: Int, z: Float, key: String) {
+        worker.execute {
+            if (view.key != key) return@execute
+            if (heavy) {
+                val low = render(position, z * 0.35f)
+                if (low != null) main.post {
+                    if (view.key == key && cache.get(key) == null) view.setImageBitmap(low)
+                }
+                if (view.key != key) return@execute
+            }
+            val bmp = render(position, z)
+            main.post {
+                if (bmp == null) {
+                    if (view.key == key) showFailed(view, position, z, key)
+                    return@post
+                }
+                cache.put(key, bmp)
+                if (view.key == key) view.setImageBitmap(bmp)
+            }
+        }
+    }
+
+    /** Ek page na bane to sirf wahi page "dobara try karo" dikhaye, poora app nahi ruke. */
+    private fun showFailed(view: PageView, position: Int, z: Float, key: String) {
+        view.failed = true
+        view.setOnClickListener {
+            view.failed = false
+            view.setOnClickListener(null)
+            view.isClickable = false
+            queueRender(view, position, z, key)
         }
     }
 
@@ -377,10 +637,15 @@ class PdfActivity : Activity() {
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setPadding(dp(4), dp(4), dp(4), dp(4))
             }
+            if (view.isClickable) {
+                view.setOnClickListener(null)
+                view.isClickable = false
+            }
+            view.failed = false
             val z = zoom
             val key = "$position@$z"
-            view.tag = key
-            val (pw, ph) = sizes.getOrNull(position) ?: (1 to 1)
+            view.key = key
+            val (pw, ph) = sizeOf(position)
             val (w, h) = PdfLogic.bitmapSize(resources.displayMetrics.widthPixels - dp(8), z, pw, ph)
             view.minimumHeight = h
             val have = cache.get(key)
@@ -391,13 +656,7 @@ class PdfActivity : Activity() {
             } else {
                 view.setImageBitmap(null)
                 view.setBackgroundColor(Color.WHITE)
-                worker.execute {
-                    val bmp = render(position, z) ?: return@execute
-                    main.post {
-                        cache.put(key, bmp)
-                        if (view.tag == key) view.setImageBitmap(bmp)
-                    }
-                }
+                queueRender(view, position, z, key)
             }
             return view
         }
@@ -437,17 +696,41 @@ class PdfActivity : Activity() {
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(searchField.windowToken, 0)
     }
 
-    /** PDF ke andar ke shabd aur unki jagah padho (peeche, page-page karke). */
-    private fun startIndex(copy: File) {
+    /** Search ke liye PDF ki ek copy (jab file seedha khuli thi). Peeche ke dhaage par, id badle to ruk jao. */
+    private fun copyForIndex(uri: Uri, id: Int): File? {
+        val out = File(cacheDir, "pdf/index.pdf")
+        out.parentFile?.mkdirs()
+        val input = contentResolver.openInputStream(uri) ?: return null
+        input.use { ins ->
+            out.outputStream().use { os ->
+                val buf = ByteArray(256 * 1024)
+                while (true) {
+                    if (id != openId) return null
+                    val n = ins.read(buf)
+                    if (n < 0) break
+                    os.write(buf, 0, n)
+                }
+            }
+        }
+        return out
+    }
+
+    /** PDF ke andar ke shabd aur unki jagah padho (peeche, page-page karke, kam memory me). */
+    private fun startIndex(local: File?, uri: Uri) {
         val id = ++openId
         pageTexts.clear()
         pageChars.clear()
         indexDone = false
+        indexLimited = false
         matches = emptyList()
         indexer.execute {
             try {
                 PDFBoxResourceLoader.init(applicationContext)
-                PDDocument.load(copy).use { doc ->
+                val f = local ?: copyForIndex(uri, id) ?: throw IOException("index copy failed")
+                if (id != openId) return@execute
+                // Badi PDF poori RAM me na aaye, isliye bada hissa phone ki jagah (temp file) me rakho
+                val memory = MemoryUsageSetting.setupTempFileOnly().setTempDir(File(cacheDir, "pdf"))
+                PDDocument.load(f, memory).use { doc ->
                     val n = doc.numberOfPages
                     for (i in 0 until n) {
                         if (id != openId) return@use
@@ -492,6 +775,7 @@ class PdfActivity : Activity() {
                             if (id != openId) return@post
                             pageTexts += sb.toString()
                             pageChars += chars
+                            if (i % 25 == 24) note.takeIf { it.visibility == View.VISIBLE }?.text = "Search taiyaar ho raha hai… ${i + 1}/$n"
                             if (searchRow.visibility == View.VISIBLE && searchField.text.isNotBlank() && (i % 10 == 9 || i == n - 1)) runSearch(false)
                             else if (searchRow.visibility == View.VISIBLE && searchField.text.isBlank()) searchText.text = "Padh raha hoon ${i + 1}/$n"
                         }
@@ -500,11 +784,13 @@ class PdfActivity : Activity() {
             } catch (e: Exception) {
                 // Password ya kharab file: search nahi hoga
             } catch (e: OutOfMemoryError) {
-                // Bahut badi PDF
+                // Bahut badi PDF: jitne pages padh liye, utne me search chalega
+                indexLimited = true
             }
             main.post {
                 if (id != openId) return@post
                 indexDone = true
+                if (note.visibility == View.VISIBLE) showNote(if (indexLimited) "Badi PDF hai: search sirf pehle ${pageTexts.size} pages me chalega." else "Search taiyaar hai ✅")
                 if (searchRow.visibility == View.VISIBLE) runSearch(false)
             }
         }
@@ -525,6 +811,7 @@ class PdfActivity : Activity() {
             matches.isNotEmpty() -> PdfLogic.resultLabel(current, matches.size) + if (!indexDone) " …" else ""
             !indexDone -> "Dhoondh raha hoon ${pageTexts.size}/$count"
             pageTexts.all { it.isBlank() } -> "Is PDF mein likha hua text nahi hai (scan ki hui photo hai)"
+            indexLimited -> "Nahi mila (sirf pehle ${pageTexts.size} pages dekhe)"
             else -> "Nahi mila"
         }
         adapter.notifyDataSetChanged()
@@ -547,7 +834,7 @@ class PdfActivity : Activity() {
     private fun show(i: Int) {
         val m = matches.getOrNull(i) ?: return
         val b = PdfLogic.boxes(pageChars[m.page], m.start, m.end).firstOrNull()
-        val (pw, ph) = sizes.getOrNull(m.page) ?: (1 to 1)
+        val (pw, ph) = sizeOf(m.page)
         val (w, h) = PdfLogic.bitmapSize(resources.displayMetrics.widthPixels - dp(8), zoom, pw, ph)
         val top = if (b != null) (b.t * h).toInt() else 0
         list.setSelectionFromTop(m.page, -top + list.height / 3)
@@ -555,8 +842,14 @@ class PdfActivity : Activity() {
         else scroller.smoothScrollTo(0, 0)
     }
 
-    /** Page ki tasveer, upar peele (aur abhi wale par narangi) nishaan. */
+    /** Page ki tasveer, upar peele (aur abhi wale par narangi) nishaan. Na bane to "dobara try karo". */
     private inner class PageView : ImageView(this@PdfActivity) {
+        @Volatile var key: String? = null
+        var failed = false
+            set(v) {
+                field = v
+                invalidate()
+            }
         var marks: Pair<List<PdfLogic.Box>, List<PdfLogic.Box>> = emptyList<PdfLogic.Box>() to emptyList()
             set(v) {
                 field = v
@@ -564,9 +857,20 @@ class PdfActivity : Activity() {
             }
         private val yellow = Paint().apply { color = 0x66FFD600 }
         private val orange = Paint().apply { color = 0x88FF7A00.toInt() }
+        private val words = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF1D2433.toInt()
+            textSize = dp(16).toFloat()
+            textAlign = Paint.Align.CENTER
+        }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+            if (failed) {
+                canvas.drawColor(Color.WHITE)
+                canvas.drawText("Ye page nahi ban paya.", width / 2f, height / 2f - dp(8), words)
+                canvas.drawText("Dobara try karne ke liye yahan dabao.", width / 2f, height / 2f + dp(16), words)
+                return
+            }
             if (marks.first.isEmpty() && marks.second.isEmpty()) return
             val l = paddingLeft.toFloat()
             val t = paddingTop.toFloat()
@@ -581,5 +885,6 @@ class PdfActivity : Activity() {
 
     companion object {
         private const val PICK = 91
+        private const val PREFS = "pdf_resume"
     }
 }

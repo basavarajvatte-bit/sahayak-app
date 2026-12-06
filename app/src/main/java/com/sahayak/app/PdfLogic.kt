@@ -71,4 +71,26 @@ object PdfLogic {
 
     /** "3 / 17" ya "Nahi mila" */
     fun resultLabel(current: Int, total: Int): String = if (total == 0) "Nahi mila" else "${current + 1} / $total"
+
+    /** Kitna kaam ho gaya, 0 se 100 tak. */
+    fun percent(done: Long, total: Long): Int = if (total <= 0) 0 else (done * 100 / total).toInt().coerceIn(0, 100)
+
+    /** Photo wali (scan ki hui) bhaari PDF? Har page ~300 KB se zyada ho to haan. */
+    fun isHeavy(bytes: Long, pages: Int): Boolean = pages > 0 && bytes / pages > 300_000
+
+    /** Last padha hua page yaad rakhne ki chaabi: file ka naam + size. */
+    fun resumeKey(name: String?, size: Long): String = "${name.orEmpty()}#$size"
+
+    /** "page|zoom" ban kar save hota hai. */
+    fun packResume(page: Int, zoom: Float): String = "$page|$zoom"
+
+    /** Save ki hui cheez wapas kholo. Kharab ho to null. */
+    fun unpackResume(s: String?): Pair<Int, Float>? {
+        val parts = s?.split('|') ?: return null
+        if (parts.size != 2) return null
+        val p = parts[0].toIntOrNull() ?: return null
+        val z = parts[1].toFloatOrNull() ?: return null
+        if (p < 0 || z < 0.5f || z > 5f) return null
+        return p to z
+    }
 }
