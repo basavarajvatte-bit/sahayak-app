@@ -124,6 +124,68 @@ object PdfLogic {
         return "$clean - part $part of $total (pages $from-$to).pdf"
     }
 
+    // ----- PDF chhoti karna -----
+
+    /**
+     * Chhoti karne ka star. dpi = page ko photo banate time kitni saaf (Zyada tareeka),
+     * maxSide = PDF ke andar ki photo ki lambi taraf kitne pixel se badi na ho (Halka tareeka),
+     * quality = JPEG quality 1..100.
+     */
+    data class Squeeze(val dpi: Int, val maxSide: Int, val quality: Int)
+
+    /** 0 = achhi quality, 1 = kam size, 2 = sabse kam size. Galat number ho to beech wala. */
+    fun squeezeLevel(level: Int): Squeeze = when (level) {
+        0 -> Squeeze(150, 2400, 75)
+        2 -> Squeeze(80, 1200, 40)
+        else -> Squeeze(110, 1700, 55)
+    }
+
+    /** Photo ko maxSide ke andar laao (aakar same). Pehle se chhoti ho to wahi size. */
+    fun fitSide(w: Int, h: Int, maxSide: Int): Pair<Int, Int> {
+        if (w <= 0 || h <= 0) return 1 to 1
+        val big = maxOf(w, h)
+        if (maxSide <= 0 || big <= maxSide) return w to h
+        val f = maxSide.toDouble() / big
+        return maxOf(1, Math.round(w * f).toInt()) to maxOf(1, Math.round(h * f).toInt())
+    }
+
+    /** Page (points; 72 points = 1 inch) ko dpi par photo banane ka pixel size. Bahut bada na ho. */
+    fun pagePixels(widthPt: Int, heightPt: Int, dpi: Int, maxPixels: Int = 8_000_000): Pair<Int, Int> {
+        if (widthPt <= 0 || heightPt <= 0 || dpi <= 0) return 1 to 1
+        var w = widthPt * dpi / 72.0
+        var h = heightPt * dpi / 72.0
+        if (w * h > maxPixels) {
+            val s = Math.sqrt(maxPixels / (w * h))
+            w *= s
+            h *= s
+        }
+        return maxOf(1, w.toInt()) to maxOf(1, h.toInt())
+    }
+
+    /** "850 KB", "12.4 MB". Pata na ho (0 ya kam) to "?". */
+    fun mb(bytes: Long): String = when {
+        bytes <= 0 -> "?"
+        bytes < 1_000_000 -> "${maxOf(1L, (bytes + 500) / 1000)} KB"
+        else -> String.format(java.util.Locale.US, "%.1f MB", bytes / 1_000_000.0)
+    }
+
+    /** "12.4 MB → 3.1 MB (75% kam)". Purana size pata na ho to sirf naya. */
+    fun shrunkLabel(before: Long, after: Long): String {
+        if (before <= 0) return mb(after)
+        val cut = ((before - after) * 100 / before).toInt().coerceIn(0, 100)
+        return "${mb(before)} → ${mb(after)} ($cut% kam)"
+    }
+
+    /** Nayi file rakhne layak hai? Kam se kam 10% chhoti ho. Purana size pata na ho to rakh lo. */
+    fun worthKeeping(before: Long, after: Long): Boolean =
+        after > 0 && (before <= 0 || after * 10 <= before * 9)
+
+    /** File ka naam: "Bill march - chhoti.pdf". Galat akshar hata do, bahut lamba naam chhota karo. */
+    fun squeezeName(base: String): String {
+        val clean = base.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(80).trim().ifEmpty { "PDF" }
+        return "$clean - chhoti.pdf"
+    }
+
     /** Last padha hua page yaad rakhne ki chaabi: file ka naam + size. */
     fun resumeKey(name: String?, size: Long): String = "${name.orEmpty()}#$size"
 

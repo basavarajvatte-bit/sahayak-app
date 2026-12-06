@@ -108,6 +108,51 @@ class PdfLogicTest {
         assertEquals("IOException: ", PdfLogic.why(java.io.IOException()))
     }
 
+    @Test fun squeezeLevels() {
+        assertEquals(150, PdfLogic.squeezeLevel(0).dpi)
+        assertEquals(110, PdfLogic.squeezeLevel(1).dpi)
+        assertEquals(80, PdfLogic.squeezeLevel(2).dpi)
+        // galat number ho to beech wala
+        assertEquals(PdfLogic.squeezeLevel(1), PdfLogic.squeezeLevel(7))
+        // star jitna upar, utni kam quality
+        assertTrue(PdfLogic.squeezeLevel(0).quality > PdfLogic.squeezeLevel(1).quality)
+        assertTrue(PdfLogic.squeezeLevel(1).quality > PdfLogic.squeezeLevel(2).quality)
+    }
+
+    @Test fun squeezeSizes() {
+        // chhoti photo wahi rehti hai
+        assertEquals(800 to 600, PdfLogic.fitSide(800, 600, 1700))
+        // badi photo, lambi taraf 1700 par, aakar same
+        assertEquals(1700 to 850, PdfLogic.fitSide(3400, 1700, 1700))
+        assertEquals(850 to 1700, PdfLogic.fitSide(1700, 3400, 1700))
+        assertEquals(1 to 1, PdfLogic.fitSide(0, 10, 100))
+        // A4 (595 x 842 points) 150 dpi par
+        assertEquals(1239 to 1754, PdfLogic.pagePixels(595, 842, 150))
+        // bahut bada page: pixel limit ke andar
+        val (w, h) = PdfLogic.pagePixels(5000, 5000, 300)
+        assertTrue(w.toLong() * h <= 8_000_000)
+        assertEquals(1 to 1, PdfLogic.pagePixels(0, 842, 150))
+    }
+
+    @Test fun squeezeWords() {
+        assertEquals("?", PdfLogic.mb(0))
+        assertEquals("1 KB", PdfLogic.mb(300))
+        assertEquals("850 KB", PdfLogic.mb(850_000))
+        assertEquals("12.4 MB", PdfLogic.mb(12_400_000))
+        assertEquals("12.4 MB → 3.1 MB (75% kam)", PdfLogic.shrunkLabel(12_400_000, 3_100_000))
+        assertEquals("3.1 MB", PdfLogic.shrunkLabel(0, 3_100_000))
+        // badi ho gayi to 0% kam dikhao, minus nahi
+        assertEquals("1.0 MB → 2.0 MB (0% kam)", PdfLogic.shrunkLabel(1_000_000, 2_000_000))
+        assertTrue(PdfLogic.worthKeeping(1_000_000, 900_000))
+        assertTrue(!PdfLogic.worthKeeping(1_000_000, 950_000))
+        assertTrue(!PdfLogic.worthKeeping(1_000_000, 0))
+        assertTrue(PdfLogic.worthKeeping(-1, 500_000))
+        assertEquals("Bill march - chhoti.pdf", PdfLogic.squeezeName("Bill march"))
+        assertEquals("a_b - chhoti.pdf", PdfLogic.squeezeName("a/b"))
+        assertEquals("PDF - chhoti.pdf", PdfLogic.squeezeName("  "))
+        assertTrue(PdfLogic.squeezeName("x".repeat(300)).length < 100)
+    }
+
     @Test fun boxesJoinOneLine() {
         val b = PdfLogic.Box(0.1f, 0.1f, 0.12f, 0.12f)
         val c = PdfLogic.Box(0.12f, 0.1f, 0.14f, 0.12f)

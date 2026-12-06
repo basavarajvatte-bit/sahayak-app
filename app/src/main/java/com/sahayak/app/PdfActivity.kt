@@ -26,8 +26,14 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
+import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import android.view.ViewGroup
@@ -40,9 +46,13 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ProgressBar
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
@@ -70,6 +80,8 @@ class PdfActivity : Activity() {
     private var source: Uri? = null
     private var count = 0
     private var zoom = 1.0f
+    // Khuli hui PDF ka size (bytes); pata na ho to -1. "Chhoti karo" me purana-naya size dikhane ke liye.
+    private var sizeBytes = -1L
 
     // Har page ka asli size (0 = abhi pata nahi). Pata na ho to pehle page jitna maanke dikhate hain.
     private var pw = IntArray(0)
@@ -163,6 +175,7 @@ class PdfActivity : Activity() {
         buttons.addView(pageText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         buttons.addView(small("🔍") { toggleSearch() })
         buttons.addView(small("✂️") { askSplit() })
+        buttons.addView(small("🗜️") { askSqueeze() })
         buttons.addView(small("📤") { share() })
         buttons.addView(small("📂") { pick() })
         bar.addView(buttons)
@@ -379,6 +392,7 @@ class PdfActivity : Activity() {
                     file = localCopy
                     source = uri
                     count = n
+                    sizeBytes = bytes
                     defW = first.first
                     defH = first.second
                     pw = IntArray(n).also { it[0] = first.first }
@@ -703,7 +717,7 @@ class PdfActivity : Activity() {
             return
         }
         if (splitting) {
-            Toast.makeText(this, "Split chal raha hai, thoda ruko", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Ek kaam chal raha hai, thoda ruko", Toast.LENGTH_SHORT).show()
             return
         }
         val total = count
@@ -911,6 +925,341 @@ class PdfActivity : Activity() {
         } catch (e: Exception) {
             Toast.makeText(this, "Share nahi ho paya", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    // ---------- PDF chhoti karo (size reducer) ----------
+
+    /** Page ki photo (JPEG) aur page ka size (points me). */
+    private class PagePhoto(val jpeg: ByteArray, val wPt: Int, val hPt: Int)
+
+    /**
+     * 🗜️ dabane par: tareeka aur star chuno.
+     * Halka = PDF ke andar ki badi photos chhoti (text same, search chalega).
+     * Zyada = har page ki photo bana ke nayi PDF (bahut chhoti, par text/search nahi).
+     */
+    private fun askSqueeze() {
+        if (renderer == null || count <= 0) {
+            Toast.makeText(this, "Pehle koi PDF kholo", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (splitting) {
+            Toast.makeText(this, "Ek kaam chal raha hai, thoda ruko", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val liteId = View.generateViewId()
+        val photoId = View.generateViewId()
+        val ways = RadioGroup(this).apply { orientation = LinearLayout.VERTICAL }
+        ways.addView(RadioButton(this).apply {
+            id = liteId
+            text = "Halka: PDF ke andar ki photos chhoti. Text same rahega, search chalega."
+            textSize = 15f
+        })
+        ways.addView(RadioButton(this).apply {
+            id = photoId
+            text = "Zyada: har page ki photo ban jaati hai. File bahut chhoti, par search aur text copy nahi hoga."
+            textSize = 15f
+        })
+        ways.check(liteId)
+
+        val goodId = View.generateViewId()
+        val lessId = View.generateViewId()
+        val leastId = View.generateViewId()
+        val levels = RadioGroup(this).apply { orientation = LinearLayout.VERTICAL }
+        levels.addView(RadioButton(this).apply {
+            id = goodId
+            text = "Achhi quality (thodi chhoti)"
+            textSize = 15f
+        })
+        levels.addView(RadioButton(this).apply {
+            id = lessId
+            text = "Kam size (theek quality)"
+            textSize = 15f
+        })
+        levels.addView(RadioButton(this).apply {
+            id = leastId
+            text = "Sabse kam size (quality kam)"
+            textSize = 15f
+        })
+        levels.check(lessId)
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(8), dp(22), 0)
+            addView(label("Abhi: ${PdfLogic.mb(sizeBytes)}, $count pages"))
+            addView(label("Kaise chhoti karni hai?"))
+            addView(ways)
+            addView(label("Kitni chhoti?"))
+            addView(levels)
+            addView(label("Nayi file Downloads › Sahayak me banegi. Asli PDF waisi hi rahegi. Badi PDF me der lag sakti hai, tab tak app khuli rakho."))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("🗜️ PDF chhoti karo")
+            .setView(ScrollView(this).apply { addView(body) })
+            .setPositiveButton("Chhoti karo") { _, _ ->
+                val level = when (levels.checkedRadioButtonId) {
+                    goodId -> 0
+                    leastId -> 2
+                    else -> 1
+                }
+                runSqueeze(ways.checkedRadioButtonId == photoId, level)
+            }
+            .setNegativeButton("Raho", null)
+            .show()
+    }
+
+    /** Badlaav/save ke liye PDF kholo: pehle phone me rakhi copy, nahi to seedha file, nahi to stream. */
+    private fun loadForEdit(uri: Uri, src: File?, hold: Array<ParcelFileDescriptor?>): PDDocument {
+        File(cacheDir, "pdf").mkdirs()
+        fun memory() = MemoryUsageSetting.setupTempFileOnly().setTempDir(File(cacheDir, "pdf"))
+        if (src != null && src.exists()) return PDDocument.load(src, memory())
+        try {
+            val p = contentResolver.openFileDescriptor(uri, "r")
+            hold[0] = p
+            if (p != null) return PDDocument.load(File("/proc/self/fd/${p.fd}"), memory())
+        } catch (e: Exception) {
+            try {
+                hold[0]?.close()
+            } catch (x: Exception) {
+                // Pehle hi band
+            }
+            hold[0] = null
+        }
+        val input = contentResolver.openInputStream(uri) ?: throw IOException("file stream nahi mili")
+        return input.use { PDDocument.load(it, memory()) }
+    }
+
+    /**
+     * Halka tareeka: PDF ke andar ki badi photos ko chhota karke JPEG banao. Text, links sab same rehta hai.
+     * Kitni photos badli, wo ginti deta hai.
+     */
+    private fun shrinkImages(doc: PDDocument, sq: PdfLogic.Squeeze, onPage: (Int, Int) -> Unit): Int {
+        // Ek hi photo kai pages par ho to ek hi baar chhoti karo
+        val done = java.util.IdentityHashMap<Any, PDImageXObject?>()
+        var changed = 0
+        val n = doc.numberOfPages
+        for (i in 0 until n) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            onPage(i + 1, n)
+            val res = doc.getPage(i).resources ?: continue
+            for (name in res.getXObjectNames().toList()) {
+                val x = try {
+                    res.getXObject(name)
+                } catch (e: Exception) {
+                    null
+                }
+                if (x !is PDImageXObject) continue
+                val key: Any = x.getCOSObject()
+                val fresh: PDImageXObject? = if (done.containsKey(key)) {
+                    done[key]
+                } else {
+                    val made = squeezeOne(doc, x, sq)
+                    done[key] = made
+                    if (made != null) changed++
+                    made
+                }
+                if (fresh != null) res.put(name, fresh)
+            }
+        }
+        return changed
+    }
+
+    /** Ek photo chhoti karo. Chhoti na ho, mask wali ho ya dikkat aaye to null (purani photo hi rahegi). */
+    private fun squeezeOne(doc: PDDocument, img: PDImageXObject, sq: PdfLogic.Squeeze): PDImageXObject? {
+        val dict = img.getCOSObject()
+        // Paardarshi (mask) ya ulti (Decode) wali photo chhod do, warna page bigad sakta hai
+        if (img.isStencil || dict.containsKey(COSName.SMASK) || dict.containsKey(COSName.MASK) || dict.containsKey(COSName.DECODE)) return null
+        val old = dict.getInt(COSName.LENGTH, 0)
+        // Pehle se chhoti photo (60 KB tak) ko mat chhedo
+        if (old in 1..60_000) return null
+        var big: Bitmap? = null
+        var small: Bitmap? = null
+        try {
+            val b = img.getImage() ?: return null
+            big = b
+            val (w, h) = PdfLogic.fitSide(b.width, b.height, sq.maxSide)
+            val s = if (w != b.width || h != b.height) Bitmap.createScaledBitmap(b, w, h, true) else b
+            small = s
+            val os = ByteArrayOutputStream()
+            s.compress(Bitmap.CompressFormat.JPEG, sq.quality, os)
+            val data = os.toByteArray()
+            // 20% se kam ghat rahi ho to purani hi rehne do
+            if (old > 0 && data.size * 10L > old * 8L) return null
+            return JPEGFactory.createFromStream(doc, ByteArrayInputStream(data))
+        } catch (e: OutOfMemoryError) {
+            return null
+        } catch (e: Exception) {
+            return null
+        } finally {
+            val s = small
+            if (s != null && s !== big) s.recycle()
+            big?.recycle()
+        }
+    }
+
+    /** Page ki photo banao. PdfRenderer ek baar me ek hi page kholta hai, isliye lock. */
+    private fun photoOf(r: PdfRenderer, index: Int, sq: PdfLogic.Squeeze): PagePhoto = synchronized(this) {
+        if (renderer !== r) throw IOException("Beech me dusri PDF khul gayi")
+        r.openPage(index).use { page ->
+            val (w, h) = PdfLogic.pagePixels(page.width, page.height, sq.dpi)
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            try {
+                bmp.eraseColor(Color.WHITE)
+                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                val os = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.JPEG, sq.quality, os)
+                PagePhoto(os.toByteArray(), page.width, page.height)
+            } finally {
+                bmp.recycle()
+            }
+        }
+    }
+
+    /** Zyada tareeka: har page ki photo bana ke nayi PDF (page ka size wahi). */
+    private fun buildPhotoPdf(r: PdfRenderer, pages: Int, sq: PdfLogic.Squeeze, onPage: (Int) -> Unit): PDDocument {
+        File(cacheDir, "pdf").mkdirs()
+        val out = PDDocument(MemoryUsageSetting.setupTempFileOnly().setTempDir(File(cacheDir, "pdf")))
+        try {
+            for (i in 0 until pages) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                onPage(i + 1)
+                val p = photoOf(r, i, sq)
+                val img = JPEGFactory.createFromStream(out, ByteArrayInputStream(p.jpeg))
+                val pg = PDPage(PDRectangle(p.wPt.toFloat(), p.hPt.toFloat()))
+                out.addPage(pg)
+                PDPageContentStream(out, pg).use { it.drawImage(img, 0f, 0f, p.wPt.toFloat(), p.hPt.toFloat()) }
+            }
+            return out
+        } catch (e: Throwable) {
+            try {
+                out.close()
+            } catch (x: Exception) {
+                // Pehle hi band
+            }
+            throw e
+        }
+    }
+
+    /** Chhoti PDF Downloads/Sahayak me banao. Asli file ko haath nahi lagta. */
+    private fun runSqueeze(photoMode: Boolean, level: Int) {
+        val uri = source ?: return
+        val src = file
+        val r = renderer ?: return
+        if (Build.VERSION.SDK_INT < 29) {
+            Toast.makeText(this, "Chhoti karne ke liye Android 10 ya naya phone chahiye", Toast.LENGTH_LONG).show()
+            return
+        }
+        val before = sizeBytes
+        val pages = count
+        val name = PdfLogic.squeezeName(title.text.toString())
+        val sq = PdfLogic.squeezeLevel(level)
+        splitting = true
+        loading.isIndeterminate = true
+        loading.visibility = View.VISIBLE
+        progress("Chhoti karna shuru ho raha hai…")
+        splitter.execute {
+            // Kahan atka, ye galti ke saath dikhane ke liye
+            var stage = "PDF kholte time"
+            val hold = arrayOfNulls<ParcelFileDescriptor>(1)
+            var saved: Uri? = null
+            var after = -1L
+            var nothing = false
+            val answer: String? = try {
+                PDFBoxResourceLoader.init(applicationContext)
+                val doc = if (photoMode) {
+                    stage = "page ki photo banate time"
+                    buildPhotoPdf(r, pages, sq) { i ->
+                        stage = "page $i ki photo banate time"
+                        main.post { progress("Page $i / $pages chhoti ho rahi hai…") }
+                    }
+                } else {
+                    loadForEdit(uri, src, hold)
+                }
+                try {
+                    if (!photoMode) {
+                        stage = "photos chhoti karte time"
+                        val changed = shrinkImages(doc, sq) { i, n -> main.post { progress("Page $i / $n dekh raha hoon…") } }
+                        if (changed == 0) nothing = true
+                    }
+                    if (!nothing) {
+                        stage = "nayi file save karte time"
+                        main.post { progress("Nayi file save ho rahi hai…") }
+                        val u = saveToDownloads(name, doc)
+                        saved = u
+                        after = bytesOf(u)
+                        // Kam se kam 10% chhoti na hui ho to nayi file hata do
+                        if (after > 0 && !PdfLogic.worthKeeping(before, after)) {
+                            try {
+                                contentResolver.delete(u, null, null)
+                            } catch (e: Exception) {
+                                // Hat nahi paayi
+                            }
+                            saved = null
+                            nothing = true
+                        }
+                    }
+                } finally {
+                    try {
+                        doc.close()
+                    } catch (e: Exception) {
+                        // Pehle hi band
+                    }
+                }
+                null
+            } catch (e: InterruptedException) {
+                "Beech me ruk gaya."
+            } catch (e: IOException) {
+                "Chhoti nahi ho paayi. PDF kharab ho sakti hai, password wali ho sakti hai, ya phone me jagah kam hai.\n\nAtka: $stage\nKaran: ${PdfLogic.why(e)}"
+            } catch (e: RuntimeException) {
+                "Chhoti nahi ho paayi.\n\nAtka: $stage\nKaran: ${PdfLogic.why(e)}"
+            } catch (e: OutOfMemoryError) {
+                "Phone ki memory kam padh gayi. Dusre apps band karo, ya 'Sabse kam size' chuno.\n\nAtka: $stage"
+            } finally {
+                try {
+                    hold[0]?.close()
+                } catch (e: Exception) {
+                    // Pehle hi band
+                }
+            }
+            val madeUri = saved
+            val madeSize = after
+            val tooSmallGain = nothing
+            main.post {
+                splitting = false
+                loading.visibility = View.GONE
+                note.visibility = View.GONE
+                if (isFinishing || isDestroyed) return@post
+                when {
+                    answer != null ->
+                        AlertDialog.Builder(this).setTitle("Chhoti nahi hui").setMessage(answer).setPositiveButton("Theek hai", null).show()
+                    madeUri != null && !tooSmallGain -> showSqueezeDone(name, PdfLogic.shrunkLabel(before, madeSize), madeUri, photoMode)
+                    else -> AlertDialog.Builder(this)
+                        .setTitle("File zyada chhoti nahi hui")
+                        .setMessage(
+                            if (photoMode) "Is tareeke se bhi file chhoti nahi hui. Asli PDF hi rakho, ya 'Sabse kam size' try karo."
+                            else "Is PDF me badi photos nahi mili, ya wo pehle se chhoti hain. 'Zyada' tareeka try karo (par usme search aur text copy nahi hoga)."
+                        )
+                        .setPositiveButton("Theek hai", null)
+                        .show()
+                }
+            }
+        }
+    }
+
+    private fun showSqueezeDone(name: String, label: String, uri: Uri, photoMode: Boolean) {
+        val warn = if (photoMode) "\n\nDhyan: isme text search aur copy nahi hoga." else ""
+        AlertDialog.Builder(this)
+            .setTitle("✅ PDF chhoti ho gayi")
+            .setMessage("$label\n\nDownloads › Sahayak folder me save ho gayi:\n• $name$warn")
+            .setPositiveButton("Share karo") { _, _ ->
+                try {
+                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("application/pdf")
+                        .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "PDF bhejo"))
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Share nahi ho paya", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Theek hai", null)
+            .show()
     }
 
     // ---------- Search ----------
