@@ -186,6 +186,33 @@ object PdfLogic {
         return "$clean - chhoti.pdf"
     }
 
+    /**
+     * Part ka jo naam user ne likha, use file ka naam banao: galat akshar hata do, ".pdf" khud lag jaye,
+     * bahut lamba naam chhota ho. Khaali chhoda ho to fallback (poora naam, ".pdf" ke saath).
+     */
+    fun customName(typed: String, fallback: String): String {
+        var s = typed.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
+        if (s.endsWith(".pdf", ignoreCase = true)) s = s.dropLast(4).trim()
+        s = s.take(100).trim()
+        return if (s.isEmpty()) fallback else "$s.pdf"
+    }
+
+    /** Do parts ka naam ek jaisa ho to doosre ko "(2)", "(3)" lagao (bade-chhote akshar ka fark nahi). */
+    fun uniqueNames(names: List<String>): List<String> {
+        val used = HashSet<String>()
+        val out = ArrayList<String>(names.size)
+        for (n in names) {
+            var candidate = n
+            var k = 2
+            while (!used.add(candidate.lowercase())) {
+                candidate = n.dropLast(4) + " ($k).pdf"
+                k++
+            }
+            out += candidate
+        }
+        return out
+    }
+
     /** Last padha hua page yaad rakhne ki chaabi: file ka naam + size. */
     fun resumeKey(name: String?, size: Long): String = "${name.orEmpty()}#$size"
 

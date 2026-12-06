@@ -153,6 +153,23 @@ class PdfLogicTest {
         assertTrue(PdfLogic.squeezeName("x".repeat(300)).length < 100)
     }
 
+    @Test fun customPartNames() {
+        val fb = "Bill - part 1 of 2 (pages 1-5).pdf"
+        assertEquals("Jan bill.pdf", PdfLogic.customName("Jan bill", fb))
+        // .pdf khud na likho, likh diya to dobara nahi lagega
+        assertEquals("Jan bill.pdf", PdfLogic.customName("  Jan bill.PDF ", fb))
+        assertEquals("a_b.pdf", PdfLogic.customName("a/b", fb))
+        // khaali ho to purana naam
+        assertEquals(fb, PdfLogic.customName("   ", fb))
+        assertEquals(fb, PdfLogic.customName(".pdf", fb))
+        assertTrue(PdfLogic.customName("x".repeat(300), fb).length <= 104)
+        // ek jaise naam
+        assertEquals(listOf("a.pdf", "A (2).pdf", "a (3).pdf", "b.pdf"), PdfLogic.uniqueNames(listOf("a.pdf", "A.pdf", "a.pdf", "b.pdf")))
+        // pehle se "a (2).pdf" likha ho to usse na takrao
+        assertEquals(listOf("a.pdf", "a (2).pdf", "a (3).pdf"), PdfLogic.uniqueNames(listOf("a.pdf", "a (2).pdf", "a.pdf")))
+        assertEquals(emptyList<String>(), PdfLogic.uniqueNames(emptyList()))
+    }
+
     @Test fun boxesJoinOneLine() {
         val b = PdfLogic.Box(0.1f, 0.1f, 0.12f, 0.12f)
         val c = PdfLogic.Box(0.12f, 0.1f, 0.14f, 0.12f)

@@ -743,7 +743,7 @@ class PdfActivity : Activity() {
         val dialog = AlertDialog.Builder(this)
             .setTitle("✂️ PDF ke parts banao")
             .setView(ScrollView(this).apply { addView(body) })
-            .setPositiveButton("Split karo", null)
+            .setPositiveButton("Aage (naam)", null)
             .setNegativeButton("Raho", null)
             .create()
 
@@ -776,14 +776,50 @@ class PdfActivity : Activity() {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val v = read() ?: return@setOnClickListener
                 dialog.dismiss()
-                runSplit(v.first, v.second, v.third)
+                askNames(v.first, v.second, v.third)
             }
         }
         dialog.show()
     }
 
-    /** Pages from..to ko `parts` barabar tukdon me todo; har tukda Downloads/Sahayak me alag PDF banke rakho. */
-    private fun runSplit(from: Int, to: Int, parts: Int) {
+    /** Har part ka naam chuno. Pehle se ek naam bhara hota hai; seedha "Split karo" dabao to wahi rahega. */
+    private fun askNames(from: Int, to: Int, parts: Int) {
+        val ranges = PdfLogic.splitRanges(from, to, parts)
+        if (ranges.isEmpty()) return
+        val base = title.text.toString()
+        val defaults = ranges.mapIndexed { i, r -> PdfLogic.partName(base, i + 1, ranges.size, r.first, r.last) }
+        val boxes = ranges.mapIndexed { i, _ ->
+            EditText(this).apply {
+                setText(defaults[i].removeSuffix(".pdf"))
+                inputType = InputType.TYPE_CLASS_TEXT
+                isSingleLine = true
+                textSize = 16f
+                imeOptions = EditorInfo.IME_ACTION_NEXT
+                setSelectAllOnFocus(true)
+            }
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(8), dp(22), 0)
+            addView(label("Har part ka naam likho. Jo naam rehne dena hai, use waise hi chhod do. (.pdf khud lag jayega)"))
+            ranges.forEachIndexed { i, r ->
+                addView(label("Part ${i + 1} (pages ${r.first}-${r.last})"))
+                addView(boxes[i])
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("✏️ Parts ke naam")
+            .setView(ScrollView(this).apply { addView(body) })
+            .setPositiveButton("Split karo") { _, _ ->
+                val typed = boxes.mapIndexed { i, b -> PdfLogic.customName(b.text.toString(), defaults[i]) }
+                runSplit(from, to, parts, PdfLogic.uniqueNames(typed))
+            }
+            .setNegativeButton("Raho", null)
+            .show()
+    }
+
+    /** Pages from..to ko `parts` barabar tukdon me todo; har tukda Downloads/Sahayak me alag PDF banke rakho. custom = har part ka naam (na ho to apne aap). */
+    private fun runSplit(from: Int, to: Int, parts: Int, custom: List<String>? = null) {
         val uri = source ?: return
         val src = file
         val base = title.text.toString()
@@ -838,7 +874,7 @@ class PdfActivity : Activity() {
                         try {
                             for (p in r) out.importPage(d.getPage(p - 1))
                             stage = "part ${i + 1} save karte time"
-                            val name = PdfLogic.partName(base, i + 1, ranges.size, r.first, r.last)
+                            val name = custom?.getOrNull(i) ?: PdfLogic.partName(base, i + 1, ranges.size, r.first, r.last)
                             saved += saveToDownloads(name, out)
                             names += name
                         } finally {
