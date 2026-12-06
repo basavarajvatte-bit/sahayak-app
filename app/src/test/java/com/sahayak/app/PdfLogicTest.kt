@@ -102,6 +102,10 @@ class PdfLogicTest {
         assertEquals("Part 1: 1-50, Part 2: 51-100", PdfLogic.splitPreview(PdfLogic.splitRanges(1, 100, 2)))
         assertEquals("Part 1: 1-1, Part 2: 2-2, Part 3: 3-3, Part 4: 4-4 … (kul 6 parts)", PdfLogic.splitPreview(PdfLogic.splitRanges(1, 6, 6)))
         assertEquals("", PdfLogic.splitPreview(emptyList()))
+        // bahut lamba naam chhota ho jaye
+        assertTrue(PdfLogic.partName("x".repeat(300), 1, 2, 1, 9).length < 130)
+        assertEquals("IOException: disk full", PdfLogic.why(java.io.IOException("disk full")))
+        assertEquals("IOException: ", PdfLogic.why(java.io.IOException()))
     }
 
     @Test fun boxesJoinOneLine() {

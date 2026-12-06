@@ -115,9 +115,12 @@ object PdfLogic {
         return if (ranges.size > show) "$shown … (kul ${ranges.size} parts)" else shown
     }
 
-    /** File ka naam: "Bill march - part 2 of 3 (pages 34-66).pdf". Naam me galat akshar hata do. */
+    /** Galti ek line me: "IOException: No space left on device" (bahut lamba na ho). */
+    fun why(e: Throwable): String = "${e.javaClass.simpleName}: ${e.message.orEmpty()}".take(200)
+
+    /** File ka naam: "Bill march - part 2 of 3 (pages 34-66).pdf". Galat akshar hata do, bahut lamba naam chhota karo. */
     fun partName(base: String, part: Int, total: Int, from: Int, to: Int): String {
-        val clean = base.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifEmpty { "PDF" }
+        val clean = base.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(80).trim().ifEmpty { "PDF" }
         return "$clean - part $part of $total (pages $from-$to).pdf"
     }
 

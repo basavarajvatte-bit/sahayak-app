@@ -786,6 +786,9 @@ class PdfActivity : Activity() {
         splitter.execute {
             val names = ArrayList<String>()
             val saved = ArrayList<Uri>()
+            // Kahan atka, ye galti ke saath dikhane ke liye
+            var stage = "PDF kholte time"
+            var held: ParcelFileDescriptor? = null
             val answer: String? = try {
                 PDFBoxResourceLoader.init(applicationContext)
                 File(cacheDir, "pdf").mkdirs()
@@ -793,16 +796,34 @@ class PdfActivity : Activity() {
                 val doc = if (src != null && src.exists()) {
                     PDDocument.load(src, memory())
                 } else {
-                    val input = contentResolver.openInputStream(uri) ?: throw IOException("no stream")
-                    input.use { PDDocument.load(it, memory()) }
+                    // Pehle seedha file jaise kholo (phone me badi copy nahi banti). Na khule to stream se.
+                    var viaFd: PDDocument? = null
+                    try {
+                        val p = contentResolver.openFileDescriptor(uri, "r")
+                        held = p
+                        if (p != null) viaFd = PDDocument.load(File("/proc/self/fd/${p.fd}"), memory())
+                    } catch (e: Exception) {
+                        try {
+                            held?.close()
+                        } catch (x: Exception) {
+                            // Pehle hi band
+                        }
+                        held = null
+                    }
+                    viaFd ?: run {
+                        val input = contentResolver.openInputStream(uri) ?: throw IOException("file stream nahi mili")
+                        input.use { PDDocument.load(it, memory()) }
+                    }
                 }
                 doc.use { d ->
                     ranges.forEachIndexed { i, r ->
                         if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                        stage = "part ${i + 1} banate time (pages ${r.first}-${r.last})"
                         main.post { progress("Part ${i + 1} / ${ranges.size} ban raha hai… (pages ${r.first}-${r.last})") }
                         val out = PDDocument(memory())
                         try {
                             for (p in r) out.importPage(d.getPage(p - 1))
+                            stage = "part ${i + 1} save karte time"
                             val name = PdfLogic.partName(base, i + 1, ranges.size, r.first, r.last)
                             saved += saveToDownloads(name, out)
                             names += name
@@ -819,11 +840,17 @@ class PdfActivity : Activity() {
             } catch (e: InterruptedException) {
                 "Split beech me ruk gaya."
             } catch (e: IOException) {
-                "Split nahi ho paya. PDF kharab ho sakti hai, password wali ho sakti hai, ya phone me jagah kam hai."
+                "Split nahi ho paya. PDF kharab ho sakti hai, password wali ho sakti hai, ya phone me jagah kam hai.\n\nAtka: $stage\nKaran: ${PdfLogic.why(e)}"
             } catch (e: RuntimeException) {
-                "Split nahi ho paya."
+                "Split nahi ho paya.\n\nAtka: $stage\nKaran: ${PdfLogic.why(e)}"
             } catch (e: OutOfMemoryError) {
-                "Phone ki memory kam padh gayi. Kam pages ke parts try karo, ya dusre apps band karo."
+                "Phone ki memory kam padh gayi. Kam pages ke parts try karo, ya dusre apps band karo.\n\nAtka: $stage"
+            } finally {
+                try {
+                    held?.close()
+                } catch (e: Exception) {
+                    // Pehle hi band
+                }
             }
             main.post {
                 splitting = false
