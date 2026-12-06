@@ -60,6 +60,50 @@ class PdfLogicTest {
         assertEquals(null, PdfLogic.unpackResume("3|99"))
     }
 
+    @Test fun splitRangesAreEvenAndComplete() {
+        // 100 pages, 4 parts -> 25 har ek
+        assertEquals(listOf(1..25, 26..50, 51..75, 76..100), PdfLogic.splitRanges(1, 100, 4))
+        // 10 pages, 3 parts -> 4, 3, 3 (bachi hui page pehle part me)
+        assertEquals(listOf(1..4, 5..7, 8..10), PdfLogic.splitRanges(1, 10, 3))
+        // beech ka hissa: page 11 se 20, 2 parts
+        assertEquals(listOf(11..15, 16..20), PdfLogic.splitRanges(11, 20, 2))
+        // ek hi part = poora hissa
+        assertEquals(listOf(5..9), PdfLogic.splitRanges(5, 9, 1))
+        // har page alag
+        assertEquals(listOf(1..1, 2..2, 3..3), PdfLogic.splitRanges(1, 3, 3))
+        // galat input
+        assertTrue(PdfLogic.splitRanges(1, 3, 4).isEmpty())
+        assertTrue(PdfLogic.splitRanges(5, 2, 1).isEmpty())
+        assertTrue(PdfLogic.splitRanges(1, 3, 0).isEmpty())
+        // koi page chhute ya dohre nahi
+        val r = PdfLogic.splitRanges(3, 97, 7)
+        assertEquals((3..97).toList(), r.flatMap { it.toList() })
+    }
+
+    @Test fun splitCheckMessages() {
+        assertEquals(null, PdfLogic.splitCheck(1, 100, 2, 100))
+        assertEquals(null, PdfLogic.splitCheck(1, 1, 1, 1))
+        assertTrue(PdfLogic.splitCheck(1, 10, 2, 0)!!.contains("PDF kholo"))
+        assertTrue(PdfLogic.splitCheck(null, 10, 2, 10) != null)
+        assertTrue(PdfLogic.splitCheck(1, null, 2, 10) != null)
+        assertTrue(PdfLogic.splitCheck(1, 10, null, 10) != null)
+        assertTrue(PdfLogic.splitCheck(0, 10, 2, 10) != null)
+        assertTrue(PdfLogic.splitCheck(1, 11, 2, 10) != null)
+        assertTrue(PdfLogic.splitCheck(8, 3, 2, 10) != null)
+        assertTrue(PdfLogic.splitCheck(1, 10, 0, 10) != null)
+        assertTrue(PdfLogic.splitCheck(4, 6, 4, 10) != null)
+        assertEquals(null, PdfLogic.splitCheck(4, 6, 3, 10))
+    }
+
+    @Test fun splitNamesAndPreview() {
+        assertEquals("Bill march - part 2 of 3 (pages 34-66).pdf", PdfLogic.partName("Bill march", 2, 3, 34, 66))
+        assertEquals("a_b - part 1 of 1 (pages 1-5).pdf", PdfLogic.partName("a/b", 1, 1, 1, 5))
+        assertEquals("PDF - part 1 of 2 (pages 1-2).pdf", PdfLogic.partName("  ", 1, 2, 1, 2))
+        assertEquals("Part 1: 1-50, Part 2: 51-100", PdfLogic.splitPreview(PdfLogic.splitRanges(1, 100, 2)))
+        assertEquals("Part 1: 1-1, Part 2: 2-2, Part 3: 3-3, Part 4: 4-4 … (kul 6 parts)", PdfLogic.splitPreview(PdfLogic.splitRanges(1, 6, 6)))
+        assertEquals("", PdfLogic.splitPreview(emptyList()))
+    }
+
     @Test fun boxesJoinOneLine() {
         val b = PdfLogic.Box(0.1f, 0.1f, 0.12f, 0.12f)
         val c = PdfLogic.Box(0.12f, 0.1f, 0.14f, 0.12f)

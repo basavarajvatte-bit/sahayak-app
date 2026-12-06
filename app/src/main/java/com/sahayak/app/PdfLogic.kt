@@ -78,6 +78,49 @@ object PdfLogic {
     /** Photo wali (scan ki hui) bhaari PDF? Har page ~300 KB se zyada ho to haan. */
     fun isHeavy(bytes: Long, pages: Int): Boolean = pages > 0 && bytes / pages > 300_000
 
+    /**
+     * Split ke liye jaanch: sab theek ho to null, warna seedhi bhasha me galti.
+     * from/to = kaun se page se kaun se page tak (dono shamil), parts = kitne tukde.
+     */
+    fun splitCheck(from: Int?, to: Int?, parts: Int?, count: Int): String? = when {
+        count <= 0 -> "Pehle koi PDF kholo."
+        from == null || to == null || parts == null -> "Teeno khaane bharo."
+        from < 1 || to > count -> "Page 1 se $count ke beech ka number daalo."
+        from > to -> "'Se' wala page, 'tak' wale page se bada nahi ho sakta."
+        parts < 1 -> "Kam se kam 1 part chahiye."
+        parts > to - from + 1 -> "${to - from + 1} pages ke ${parts} parts nahi ban sakte. Parts kam karo."
+        else -> null
+    }
+
+    /** from..to pages ko barabar parts me baanto. Bachi hui pages pehle parts me ek-ek karke jaati hain. */
+    fun splitRanges(from: Int, to: Int, parts: Int): List<IntRange> {
+        val total = to - from + 1
+        if (total <= 0 || parts < 1 || parts > total) return emptyList()
+        val base = total / parts
+        val extra = total % parts
+        val out = ArrayList<IntRange>(parts)
+        var start = from
+        for (i in 0 until parts) {
+            val size = base + if (i < extra) 1 else 0
+            out += start..(start + size - 1)
+            start += size
+        }
+        return out
+    }
+
+    /** "Part 1: 1-50, Part 2: 51-100" (bahut parts ho to shuru ke kuch dikha ke "…"). */
+    fun splitPreview(ranges: List<IntRange>, show: Int = 4): String {
+        if (ranges.isEmpty()) return ""
+        val shown = ranges.take(show).mapIndexed { i, r -> "Part ${i + 1}: ${r.first}-${r.last}" }.joinToString(", ")
+        return if (ranges.size > show) "$shown … (kul ${ranges.size} parts)" else shown
+    }
+
+    /** File ka naam: "Bill march - part 2 of 3 (pages 34-66).pdf". Naam me galat akshar hata do. */
+    fun partName(base: String, part: Int, total: Int, from: Int, to: Int): String {
+        val clean = base.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifEmpty { "PDF" }
+        return "$clean - part $part of $total (pages $from-$to).pdf"
+    }
+
     /** Last padha hua page yaad rakhne ki chaabi: file ka naam + size. */
     fun resumeKey(name: String?, size: Long): String = "${name.orEmpty()}#$size"
 

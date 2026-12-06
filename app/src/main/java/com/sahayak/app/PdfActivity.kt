@@ -1,7 +1,9 @@
 package com.sahayak.app
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ComponentCallbacks2
+import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -9,11 +11,15 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.text.InputType
 import android.util.LruCache
 import android.view.Gravity
 import android.view.View
@@ -34,6 +40,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
@@ -54,6 +61,9 @@ import java.util.concurrent.Executors
 class PdfActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
+    // Split ka kaam alag dhaage par, taaki pages banne me rukawat na aaye
+    private val splitter = Executors.newSingleThreadExecutor()
+    @Volatile private var splitting = false
     private var renderer: PdfRenderer? = null
     private var fd: ParcelFileDescriptor? = null
     private var file: File? = null
@@ -109,7 +119,7 @@ class PdfActivity : Activity() {
         textSize = 15f
         minWidth = 0
         minimumWidth = 0
-        setPadding(dp(10), 0, dp(10), 0)
+        setPadding(dp(8), 0, dp(8), 0)
         setOnClickListener { action() }
     }
 
@@ -152,6 +162,7 @@ class PdfActivity : Activity() {
         }
         buttons.addView(pageText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         buttons.addView(small("🔍") { toggleSearch() })
+        buttons.addView(small("✂️") { askSplit() })
         buttons.addView(small("📤") { share() })
         buttons.addView(small("📂") { pick() })
         bar.addView(buttons)
@@ -548,6 +559,7 @@ class PdfActivity : Activity() {
         main.removeCallbacks(hideNote)
         indexer.shutdownNow()
         worker.shutdownNow()
+        splitter.shutdownNow()
         closeRenderer()
         super.onDestroy()
     }
@@ -659,6 +671,218 @@ class PdfActivity : Activity() {
                 queueRender(view, position, z, key)
             }
             return view
+        }
+    }
+
+    // ---------- Split ----------
+
+    private fun numberField(hint: String, start: String) = EditText(this).apply {
+        this.hint = hint
+        setText(start)
+        inputType = InputType.TYPE_CLASS_NUMBER
+        isSingleLine = true
+        textSize = 17f
+    }
+
+    private fun label(words: String) = TextView(this).apply {
+        text = words
+        textSize = 14f
+        setPadding(0, dp(10), 0, 0)
+    }
+
+    private fun progress(words: String) {
+        note.text = words
+        note.visibility = View.VISIBLE
+        main.removeCallbacks(hideNote)
+    }
+
+    /** ✂️ dabane par: kitne parts, aur kaun se page se kaun se page tak. */
+    private fun askSplit() {
+        if (renderer == null || count <= 0) {
+            Toast.makeText(this, "Pehle koi PDF kholo", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (splitting) {
+            Toast.makeText(this, "Split chal raha hai, thoda ruko", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val total = count
+        val partsBox = numberField("Kitne parts", "2")
+        val fromBox = numberField("Kaun se page se", "1")
+        val toBox = numberField("Kaun se page tak", total.toString())
+        val info = TextView(this).apply {
+            textSize = 14f
+            setPadding(0, dp(12), 0, dp(4))
+        }
+        val normal = info.textColors
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(8), dp(22), 0)
+            addView(label("Kitne parts me todna hai?"))
+            addView(partsBox)
+            addView(label("Kaun se page se? (1 se $total)"))
+            addView(fromBox)
+            addView(label("Kaun se page tak? (1 se $total)"))
+            addView(toBox)
+            addView(info)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("✂️ PDF ke parts banao")
+            .setView(ScrollView(this).apply { addView(body) })
+            .setPositiveButton("Split karo", null)
+            .setNegativeButton("Raho", null)
+            .create()
+
+        /** Teeno khaane padho. Galti ho to neeche likh do aur null do; theek ho to parts ka hisaab dikhao. */
+        fun read(): Triple<Int, Int, Int>? {
+            val f = fromBox.text.toString().trim().toIntOrNull()
+            val t = toBox.text.toString().trim().toIntOrNull()
+            val p = partsBox.text.toString().trim().toIntOrNull()
+            val err = PdfLogic.splitCheck(f, t, p, total)
+            if (err != null || f == null || t == null || p == null) {
+                info.text = err.orEmpty()
+                info.setTextColor(0xFFB42318.toInt())
+                return null
+            }
+            info.text = PdfLogic.splitPreview(PdfLogic.splitRanges(f, t, p))
+            info.setTextColor(normal)
+            return Triple(f, t, p)
+        }
+
+        val watcher = object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) {
+                read()
+            }
+        }
+        listOf(partsBox, fromBox, toBox).forEach { it.addTextChangedListener(watcher) }
+        dialog.setOnShowListener {
+            read()
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val v = read() ?: return@setOnClickListener
+                dialog.dismiss()
+                runSplit(v.first, v.second, v.third)
+            }
+        }
+        dialog.show()
+    }
+
+    /** Pages from..to ko `parts` barabar tukdon me todo; har tukda Downloads/Sahayak me alag PDF banke rakho. */
+    private fun runSplit(from: Int, to: Int, parts: Int) {
+        val uri = source ?: return
+        val src = file
+        val base = title.text.toString()
+        val ranges = PdfLogic.splitRanges(from, to, parts)
+        if (ranges.isEmpty()) return
+        if (Build.VERSION.SDK_INT < 29) {
+            Toast.makeText(this, "Split ke liye Android 10 ya naya phone chahiye", Toast.LENGTH_LONG).show()
+            return
+        }
+        splitting = true
+        loading.isIndeterminate = true
+        loading.visibility = View.VISIBLE
+        progress("Split shuru ho raha hai…")
+        splitter.execute {
+            val names = ArrayList<String>()
+            val saved = ArrayList<Uri>()
+            val answer: String? = try {
+                PDFBoxResourceLoader.init(applicationContext)
+                File(cacheDir, "pdf").mkdirs()
+                fun memory() = MemoryUsageSetting.setupTempFileOnly().setTempDir(File(cacheDir, "pdf"))
+                val doc = if (src != null && src.exists()) {
+                    PDDocument.load(src, memory())
+                } else {
+                    val input = contentResolver.openInputStream(uri) ?: throw IOException("no stream")
+                    input.use { PDDocument.load(it, memory()) }
+                }
+                doc.use { d ->
+                    ranges.forEachIndexed { i, r ->
+                        if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                        main.post { progress("Part ${i + 1} / ${ranges.size} ban raha hai… (pages ${r.first}-${r.last})") }
+                        val out = PDDocument(memory())
+                        try {
+                            for (p in r) out.importPage(d.getPage(p - 1))
+                            val name = PdfLogic.partName(base, i + 1, ranges.size, r.first, r.last)
+                            saved += saveToDownloads(name, out)
+                            names += name
+                        } finally {
+                            try {
+                                out.close()
+                            } catch (e: Exception) {
+                                // Pehle hi band
+                            }
+                        }
+                    }
+                }
+                null
+            } catch (e: InterruptedException) {
+                "Split beech me ruk gaya."
+            } catch (e: IOException) {
+                "Split nahi ho paya. PDF kharab ho sakti hai, password wali ho sakti hai, ya phone me jagah kam hai."
+            } catch (e: RuntimeException) {
+                "Split nahi ho paya."
+            } catch (e: OutOfMemoryError) {
+                "Phone ki memory kam padh gayi. Kam pages ke parts try karo, ya dusre apps band karo."
+            }
+            main.post {
+                splitting = false
+                loading.visibility = View.GONE
+                note.visibility = View.GONE
+                if (isFinishing || isDestroyed) return@post
+                if (answer == null) {
+                    showSplitDone(names, saved)
+                } else {
+                    val left = if (saved.isNotEmpty()) "\n\n${saved.size} part pehle hi ban chuke the (Downloads › Sahayak)." else ""
+                    AlertDialog.Builder(this).setTitle("Split nahi hua").setMessage(answer + left).setPositiveButton("Theek hai", null).show()
+                }
+            }
+        }
+    }
+
+    /** PDF ko Downloads/Sahayak me rakho (Android 10+ me kisi permission ki zaroorat nahi). */
+    @android.annotation.TargetApi(29)
+    private fun saveToDownloads(name: String, doc: PDDocument): Uri {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Sahayak")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw IOException("no file")
+        try {
+            val os = contentResolver.openOutputStream(uri) ?: throw IOException("no stream")
+            os.use { doc.save(it) }
+            contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        } catch (e: Exception) {
+            try {
+                contentResolver.delete(uri, null, null)
+            } catch (x: Exception) {
+                // Adhuri file hat nahi paayi
+            }
+            throw e
+        }
+        return uri
+    }
+
+    private fun showSplitDone(names: List<String>, uris: List<Uri>) {
+        val shown = names.take(6).joinToString("\n") { "• $it" } + if (names.size > 6) "\n… aur ${names.size - 6}" else ""
+        AlertDialog.Builder(this)
+            .setTitle("✅ ${names.size} part ban gaye")
+            .setMessage("Downloads › Sahayak folder me save ho gaye:\n\n$shown")
+            .setPositiveButton("Share karo") { _, _ -> shareMany(uris) }
+            .setNegativeButton("Theek hai", null)
+            .show()
+    }
+
+    private fun shareMany(uris: List<Uri>) {
+        try {
+            val send = Intent(Intent.ACTION_SEND_MULTIPLE).setType("application/pdf")
+                .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(Intent.createChooser(send, "Parts bhejo"))
+        } catch (e: Exception) {
+            Toast.makeText(this, "Share nahi ho paya", Toast.LENGTH_SHORT).show()
         }
     }
 
