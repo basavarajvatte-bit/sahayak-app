@@ -74,6 +74,8 @@ class PdfActivity : Activity() {
     // Split ka kaam alag dhaage par, taaki pages banne me rukawat na aaye
     private val splitter = Executors.newSingleThreadExecutor()
     @Volatile private var splitting = false
+    // App abhi screen par hai? (kaam khatam hone par notification dikhana hai ya nahi)
+    @Volatile private var inFront = false
     private var renderer: PdfRenderer? = null
     private var fd: ParcelFileDescriptor? = null
     private var file: File? = null
@@ -499,9 +501,48 @@ class PdfActivity : Activity() {
             .apply()
     }
 
+    override fun onResume() {
+        super.onResume()
+        inFront = true
+    }
+
     override fun onPause() {
+        inFront = false
         saveResume()
         super.onPause()
+    }
+
+    /** Lambe kaam (chhoti karna / split) ke dauran app ko zinda rakhne wali service chalu/band karo. */
+    private fun keepAlive(on: Boolean, text: String = "") {
+        try {
+            val i = Intent(this, KeepAliveService::class.java).putExtra(KeepAliveService.EXTRA_TEXT, text)
+            if (on) startForegroundService(i) else stopService(i)
+        } catch (e: Exception) {
+            // Service na chale to bhi kaam chalega, bas background me rukne ka khatra rahega
+        }
+    }
+
+    /** Kaam khatam ho gaya par app samne nahi hai: notification se batao (notification ki ijazat ho tabhi). */
+    private fun notifyDone(text: String) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) return
+            val manager = getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager
+            manager.createNotificationChannel(
+                android.app.NotificationChannel("pdf_done", "PDF taiyaar", android.app.NotificationManager.IMPORTANCE_DEFAULT)
+            )
+            val n = android.app.Notification.Builder(this, "pdf_done")
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("Sahayak PDF")
+                .setContentText(text)
+                .setStyle(android.app.Notification.BigTextStyle().bigText(text))
+                .setAutoCancel(true)
+                .build()
+            manager.notify(7710, n)
+        } catch (e: Exception) {
+            // Notification na dikhe to koi baat nahi, file to save ho chuki hai
+        }
     }
 
     override fun onTrimMemory(level: Int) {
@@ -573,7 +614,8 @@ class PdfActivity : Activity() {
         main.removeCallbacks(hideNote)
         indexer.shutdownNow()
         worker.shutdownNow()
-        splitter.shutdownNow()
+        // Split / chhoti karne ka kaam chal raha ho to use poora hone do (Back dabane se file adhuri na reh jaye)
+        if (splitting) splitter.shutdown() else splitter.shutdownNow()
         closeRenderer()
         super.onDestroy()
     }
@@ -830,6 +872,7 @@ class PdfActivity : Activity() {
             return
         }
         splitting = true
+        keepAlive(true, "PDF ke parts ban rahe hain… app band mat karo")
         loading.isIndeterminate = true
         loading.visibility = View.VISIBLE
         progress("Split shuru ho raha hai…")
@@ -904,8 +947,16 @@ class PdfActivity : Activity() {
             }
             main.post {
                 splitting = false
+                keepAlive(false)
                 loading.visibility = View.GONE
                 note.visibility = View.GONE
+                // App samne na ho (Back/Home dabaya) to notification se batao
+                if (!inFront) {
+                    notifyDone(
+                        if (answer == null) "✅ ${names.size} part ban gaye. Downloads › Sahayak me save hue."
+                        else "Split nahi hua: " + answer.lineSequence().first()
+                    )
+                }
                 if (isFinishing || isDestroyed) return@post
                 if (answer == null) {
                     showSplitDone(names, saved)
@@ -1132,10 +1183,30 @@ class PdfActivity : Activity() {
         }
     }
 
-    /** Page ki photo banao. PdfRenderer ek baar me ek hi page kholta hai, isliye lock. */
-    private fun photoOf(r: PdfRenderer, index: Int, sq: PdfLogic.Squeeze): PagePhoto = synchronized(this) {
-        if (renderer !== r) throw IOException("Beech me dusri PDF khul gayi")
-        r.openPage(index).use { page ->
+    /** Zyada tareeke ke liye apna alag PdfRenderer, taaki viewer band ho ya dusri PDF khule tab bhi kaam na ruke. */
+    private fun openOwnRenderer(uri: Uri, src: File?, hold: Array<ParcelFileDescriptor?>): PdfRenderer {
+        val p: ParcelFileDescriptor = if (src != null && src.exists()) {
+            ParcelFileDescriptor.open(src, ParcelFileDescriptor.MODE_READ_ONLY)
+        } else {
+            contentResolver.openFileDescriptor(uri, "r") ?: throw IOException("file nahi khuli")
+        }
+        hold[0] = p
+        return try {
+            PdfRenderer(p)
+        } catch (e: Exception) {
+            try {
+                p.close()
+            } catch (x: Exception) {
+                // Pehle hi band
+            }
+            hold[0] = null
+            throw e
+        }
+    }
+
+    /** Page ki photo banao (apne renderer se, ek ke baad ek). */
+    private fun photoOf(r: PdfRenderer, index: Int, sq: PdfLogic.Squeeze): PagePhoto {
+        return r.openPage(index).use { page ->
             val (w, h) = PdfLogic.pagePixels(page.width, page.height, sq.dpi)
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             try {
@@ -1179,16 +1250,16 @@ class PdfActivity : Activity() {
     private fun runSqueeze(photoMode: Boolean, level: Int) {
         val uri = source ?: return
         val src = file
-        val r = renderer ?: return
+        if (renderer == null) return
         if (Build.VERSION.SDK_INT < 29) {
             Toast.makeText(this, "Chhoti karne ke liye Android 10 ya naya phone chahiye", Toast.LENGTH_LONG).show()
             return
         }
         val before = sizeBytes
-        val pages = count
         val name = PdfLogic.squeezeName(title.text.toString())
         val sq = PdfLogic.squeezeLevel(level)
         splitting = true
+        keepAlive(true, "PDF chhoti ho rahi hai… app band mat karo")
         loading.isIndeterminate = true
         loading.visibility = View.VISIBLE
         progress("Chhoti karna shuru ho raha hai…")
@@ -1196,14 +1267,18 @@ class PdfActivity : Activity() {
             // Kahan atka, ye galti ke saath dikhane ke liye
             var stage = "PDF kholte time"
             val hold = arrayOfNulls<ParcelFileDescriptor>(1)
+            var own: PdfRenderer? = null
             var saved: Uri? = null
             var after = -1L
             var nothing = false
             val answer: String? = try {
                 PDFBoxResourceLoader.init(applicationContext)
                 val doc = if (photoMode) {
+                    val rr = openOwnRenderer(uri, src, hold)
+                    own = rr
+                    val pages = rr.pageCount
                     stage = "page ki photo banate time"
-                    buildPhotoPdf(r, pages, sq) { i ->
+                    buildPhotoPdf(rr, pages, sq) { i ->
                         stage = "page $i ki photo banate time"
                         main.post { progress("Page $i / $pages chhoti ho rahi hai…") }
                     }
@@ -1251,6 +1326,11 @@ class PdfActivity : Activity() {
                 "Phone ki memory kam padh gayi. Dusre apps band karo, ya 'Sabse kam size' chuno.\n\nAtka: $stage"
             } finally {
                 try {
+                    own?.close()
+                } catch (e: Exception) {
+                    // Pehle hi band
+                }
+                try {
                     hold[0]?.close()
                 } catch (e: Exception) {
                     // Pehle hi band
@@ -1261,8 +1341,19 @@ class PdfActivity : Activity() {
             val tooSmallGain = nothing
             main.post {
                 splitting = false
+                keepAlive(false)
                 loading.visibility = View.GONE
                 note.visibility = View.GONE
+                // App samne na ho (Back/Home dabaya) to notification se batao
+                if (!inFront) {
+                    notifyDone(
+                        when {
+                            answer != null -> "Chhoti nahi ho paayi: " + answer.lineSequence().first()
+                            madeUri != null && !tooSmallGain -> "✅ ${PdfLogic.shrunkLabel(before, madeSize)}. Downloads › Sahayak me save ho gayi."
+                            else -> "File zyada chhoti nahi hui."
+                        }
+                    )
+                }
                 if (isFinishing || isDestroyed) return@post
                 when {
                     answer != null ->
