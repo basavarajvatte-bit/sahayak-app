@@ -1359,14 +1359,19 @@ class PdfActivity : Activity() {
                     answer != null ->
                         AlertDialog.Builder(this).setTitle("Chhoti nahi hui").setMessage(answer).setPositiveButton("Theek hai", null).show()
                     madeUri != null && !tooSmallGain -> showSqueezeDone(name, PdfLogic.shrunkLabel(before, madeSize), madeUri, photoMode)
-                    else -> AlertDialog.Builder(this)
-                        .setTitle("File zyada chhoti nahi hui")
-                        .setMessage(
-                            if (photoMode) "Is tareeke se bhi file chhoti nahi hui. Asli PDF hi rakho, ya 'Sabse kam size' try karo."
-                            else "Is PDF me badi photos nahi mili, ya wo pehle se chhoti hain. 'Zyada' tareeka try karo (par usme search aur text copy nahi hoga)."
-                        )
-                        .setPositiveButton("Theek hai", null)
-                        .show()
+                    else -> {
+                        val b = AlertDialog.Builder(this).setTitle("File zyada chhoti nahi hui")
+                        if (photoMode) {
+                            b.setMessage("Is tareeke se bhi file chhoti nahi hui. Asli PDF hi rakho, ya 'Sabse kam size' try karo.")
+                                .setPositiveButton("Theek hai", null)
+                        } else {
+                            // Halka se kuch nahi hua: ek dabaav me Zyada tareeka chalao (wahi star)
+                            b.setMessage("Is PDF me badi photos nahi mili, ya wo pehle se chhoti hain.\n\nZyada tareeka try karoge? Isme har page ki photo ban jaati hai, to search aur text copy nahi hoga.")
+                                .setPositiveButton("Zyada tareeka chalao") { _, _ -> runSqueeze(true, level) }
+                                .setNegativeButton("Raho", null)
+                        }
+                        b.show()
+                    }
                 }
             }
         }
