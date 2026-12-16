@@ -69,6 +69,12 @@
             android:theme="@android:style/Theme.Material.NoActionBar" />
 
         <activity
+            android:name=".PeopleActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".VoiceActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Material.Light.NoActionBar"
