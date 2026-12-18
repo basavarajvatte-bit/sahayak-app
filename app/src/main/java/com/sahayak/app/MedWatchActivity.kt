@@ -1,0 +1,297 @@
+package com.sahayak.app
+
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+
+/** Medical Watch: nayi guidelines, dawai approvals, bade trials, safety alerts. Feed + Watchlist. */
+class MedWatchActivity : Activity() {
+    private val worker = Executors.newSingleThreadExecutor()
+    private val time = SimpleDateFormat("d MMM, h:mm a", Locale.ENGLISH)
+
+    private lateinit var feedBox: LinearLayout
+    private lateinit var watchBox: LinearLayout
+    private lateinit var statusView: TextView
+    private lateinit var sourcesView: TextView
+    private lateinit var refreshBtn: Button
+    private lateinit var tagRow: LinearLayout
+    private lateinit var specRow: LinearLayout
+    private lateinit var listBox: LinearLayout
+    private lateinit var topicList: LinearLayout
+    private lateinit var topicInput: EditText
+
+    private var filter = MedWatchLogic.F_ALL
+    private var spec = ""
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun text(words: String, size: Float, bold: Boolean = false, color: Int = 0xFF1D2433.toInt()) = TextView(this).apply {
+        text = words
+        textSize = size
+        setTextColor(color)
+        if (bold) setTypeface(typeface, Typeface.BOLD)
+        setPadding(0, dp(6), 0, dp(4))
+    }
+
+    private fun button(words: String, action: () -> Unit) = Button(this).apply {
+        text = words
+        isAllCaps = false
+        setOnClickListener { action() }
+    }
+
+    /** Chhota gola (filter chip). Chuna hua neela, baaki halka. */
+    private fun chip(words: String, on: Boolean, action: () -> Unit) = TextView(this).apply {
+        text = words
+        textSize = 14f
+        setTextColor(if (on) 0xFFFFFFFF.toInt() else 0xFF1D2433.toInt())
+        setPadding(dp(14), dp(8), dp(14), dp(8))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(20).toFloat()
+            setColor(if (on) 0xFF1565C0.toInt() else 0xFFE8EEF7.toInt())
+        }
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            rightMargin = dp(8)
+        }
+        setOnClickListener { action() }
+    }
+
+    private fun row(content: LinearLayout) = HorizontalScrollView(this).apply {
+        isHorizontalScrollBarEnabled = false
+        addView(content)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val scroll = ScrollView(this)
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(24))
+        }
+        scroll.addView(page)
+        setContentView(scroll)
+
+        page.addView(text("🩺 Medical Watch", 24f, true))
+        page.addView(text("Nayi guidelines, dawai ki approval, bade trials aur safety alerts, ek jagah. Sirf padhai ke liye.", 14f, false, 0xFF55607A.toInt()))
+
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val half = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        tabs.addView(button("📰 Feed") { show(true) }, half)
+        tabs.addView(button("⭐ Watchlist") { show(false) }, half)
+        page.addView(tabs)
+
+        feedBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        watchBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        page.addView(feedBox)
+        page.addView(watchBox)
+        buildFeed()
+        buildWatch()
+        show(true)
+        if (MedWatch.lastRun(this) == 0L && !MedWatch.running) startRefresh()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        render()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        worker.shutdown()
+    }
+
+    private fun show(feed: Boolean) {
+        feedBox.visibility = if (feed) View.VISIBLE else View.GONE
+        watchBox.visibility = if (feed) View.GONE else View.VISIBLE
+        if (feed) render() else renderTopics()
+    }
+
+    // ---------- Feed ----------
+
+    private fun buildFeed() {
+        refreshBtn = button("🔄 Abhi naya dhoondo") { startRefresh() }
+        feedBox.addView(refreshBtn)
+        statusView = text("", 13f, false, 0xFF55607A.toInt())
+        feedBox.addView(statusView)
+        sourcesView = text("", 12f, false, 0xFF55607A.toInt())
+        feedBox.addView(sourcesView)
+        tagRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        specRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        feedBox.addView(row(tagRow))
+        feedBox.addView(View(this), LinearLayout.LayoutParams(1, dp(8)))
+        feedBox.addView(row(specRow))
+        feedBox.addView(button("✔ Sab dekha hua maan lo") {
+            MedWatch.markAllSeen(this)
+            render()
+        })
+        listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        feedBox.addView(listBox)
+    }
+
+    private fun startRefresh() {
+        if (MedWatch.running) {
+            Toast.makeText(this, "Dhoondh raha hoon, thoda ruko", Toast.LENGTH_SHORT).show()
+            return
+        }
+        refreshBtn.isEnabled = false
+        refreshBtn.text = "⏳ Dhoondh raha hoon… app khula rakho"
+        worker.execute {
+            val report = MedWatch.refresh(applicationContext)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                render()
+                if (report != null) Toast.makeText(this, "${report.added} nayi khabar mili", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun render() {
+        if (!::listBox.isInitialized) return
+        val now = System.currentTimeMillis()
+        val all = MedWatch.items(this)
+        val fresh = all.count { !it.seen }
+        val last = MedWatch.lastRun(this)
+
+        refreshBtn.isEnabled = !MedWatch.running
+        refreshBtn.text = if (MedWatch.running) "⏳ Dhoondh raha hoon… app khula rakho" else "🔄 Abhi naya dhoondo"
+        statusView.text = (if (last == 0L) "Abhi tak kuch nahi dhoondha." else "Aakhri baar: ${time.format(Date(last))}") +
+            " · ${all.size} khabar · $fresh naye"
+        sourcesView.text = MedWatch.lastLines(this).joinToString("\n")
+
+        tagRow.removeAllViews()
+        tagRow.addView(chip("Sab", filter == MedWatchLogic.F_ALL) { filter = MedWatchLogic.F_ALL; render() })
+        tagRow.addView(chip("🆕 Naya ($fresh)", filter == MedWatchLogic.F_NEW) { filter = MedWatchLogic.F_NEW; render() })
+        tagRow.addView(chip("⭐ Mere topic", filter == MedWatchLogic.F_MINE) { filter = MedWatchLogic.F_MINE; render() })
+        for (t in MedWatchLogic.TAGS) {
+            if (all.any { t in it.tags }) tagRow.addView(chip(t, filter == t) { filter = t; render() })
+        }
+
+        specRow.removeAllViews()
+        specRow.addView(chip("Saare vishay", spec.isEmpty()) { spec = ""; render() })
+        for (s in MedWatchLogic.SPECIALTY_NAMES) {
+            if (all.any { s in it.specialties }) specRow.addView(chip(s, spec == s) { spec = if (spec == s) "" else s; render() })
+        }
+
+        val shown = MedWatchLogic.feed(all, now, filter, spec)
+        listBox.removeAllViews()
+        if (shown.isEmpty()) {
+            listBox.addView(
+                text(
+                    if (all.isEmpty()) "Abhi koi khabar nahi. '🔄 Abhi naya dhoondo' dabao." else "Is filter me kuch nahi mila. 'Sab' dabao.",
+                    15f
+                )
+            )
+        }
+        shown.take(MAX_SHOWN).forEach { listBox.addView(card(it, now)) }
+        if (shown.size > MAX_SHOWN) listBox.addView(text("Upar ki $MAX_SHOWN dikhayi. Filter lagao to aur milengi.", 13f, false, 0xFF55607A.toInt()))
+    }
+
+    private fun card(i: MedWatchLogic.Item, now: Long) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(14), dp(10), dp(14), dp(10))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor(if (i.seen) 0xFFF4F6FA.toInt() else 0xFFFFFFFF.toInt())
+            setStroke(dp(1), if (i.seen) 0xFFE0E5EE.toInt() else 0xFF9DB7E0.toInt())
+        }
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(10)
+        }
+        addView(text((if (i.seen) "" else "🆕 ") + i.title, 16f, !i.seen))
+        val tags = i.tags.joinToString(" · ")
+        val sp = i.specialties.take(2).joinToString(", ")
+        val meta = listOf(tags, sp, i.source, MedWatchLogic.ago(i.date, now)).filter { it.isNotEmpty() }.joinToString(" | ")
+        addView(text(meta, 12f, false, 0xFF55607A.toInt()))
+        setOnClickListener { openItem(i) }
+    }
+
+    private fun openItem(i: MedWatchLogic.Item) {
+        MedWatch.markSeen(this, i.id)
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(i.link)))
+        } catch (e: Exception) {
+            Toast.makeText(this, "Link nahi khul paya", Toast.LENGTH_SHORT).show()
+        }
+        render()
+    }
+
+    // ---------- Watchlist ----------
+
+    private fun buildWatch() {
+        watchBox.addView(text("Kin vishayon par nazar rakhni hai?", 17f, true))
+        watchBox.addView(text("Jo tick hain, unka naya research milta rahega. Khoj ke liye '📰 Feed' me '🔄 Abhi naya dhoondo' dabao.", 13f, false, 0xFF55607A.toInt()))
+        val on = MedWatch.specialtiesOn(this)
+        for (name in MedWatchLogic.SPECIALTY_NAMES) {
+            watchBox.addView(CheckBox(this).apply {
+                text = name
+                textSize = 16f
+                isChecked = name in on
+                setOnCheckedChangeListener { _, checked -> MedWatch.setSpecialty(this@MedWatchActivity, name, checked) }
+            })
+        }
+
+        watchBox.addView(text("Apna topic (dawai ya bimari)", 17f, true))
+        watchBox.addView(text("Jaise: semaglutide, dengue, sepsis. Iski nayi guideline, trial aur khabar alag se dhoondhi jayegi.", 13f, false, 0xFF55607A.toInt()))
+        topicInput = EditText(this).apply {
+            hint = "Dawai ya bimari ka naam"
+            inputType = InputType.TYPE_CLASS_TEXT
+            isSingleLine = true
+            textSize = 16f
+        }
+        watchBox.addView(topicInput)
+        watchBox.addView(button("➕ Topic jodo") { addTopic() })
+        topicList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        watchBox.addView(topicList)
+    }
+
+    private fun addTopic() {
+        val problem = MedWatch.addTopic(this, topicInput.text.toString())
+        if (problem.isNotEmpty()) {
+            Toast.makeText(this, problem, Toast.LENGTH_LONG).show()
+            return
+        }
+        topicInput.setText("")
+        Toast.makeText(this, "Jud gaya. Ab '📰 Feed' me '🔄 Abhi naya dhoondo' dabao.", Toast.LENGTH_LONG).show()
+        renderTopics()
+    }
+
+    private fun renderTopics() {
+        if (!::topicList.isInitialized) return
+        topicList.removeAllViews()
+        val list = MedWatch.topics(this)
+        if (list.isEmpty()) topicList.addView(text("Abhi koi topic nahi.", 14f, false, 0xFF55607A.toInt()))
+        for (t in list) {
+            val r = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            r.addView(text("⭐ $t", 16f), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            r.addView(button("✖ Hatao") {
+                MedWatch.removeTopic(this, t)
+                renderTopics()
+            })
+            topicList.addView(r)
+        }
+    }
+
+    companion object {
+        private const val MAX_SHOWN = 60
+    }
+}

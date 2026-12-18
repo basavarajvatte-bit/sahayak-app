@@ -137,6 +137,10 @@
         </activity>
 
         <activity
+            android:name=".MedWatchActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".MarketActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
