@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
@@ -226,12 +225,7 @@ class MedWatchActivity : Activity() {
 
     private fun openItem(i: MedWatchLogic.Item) {
         MedWatch.markSeen(this, i.id)
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(i.link)))
-        } catch (e: Exception) {
-            Toast.makeText(this, "Link nahi khul paya", Toast.LENGTH_SHORT).show()
-        }
-        render()
+        startActivity(Intent(this, MedWatchDetailActivity::class.java).putExtra("id", i.id))
     }
 
     // ---------- Watchlist ----------

@@ -7,6 +7,8 @@ import android.content.Intent
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -30,8 +32,13 @@ object MedWatch {
     private const val NOTE_ALERT = 7_920
     private const val NOTE_DIGEST = 7_930
     private const val MAX_ALERTED = 400
+    private const val CARD_GAP_MS = 4_000L
+    private const val MAX_CARDS = 60
 
     private val busy = AtomicBoolean(false)
+
+    @Volatile
+    private var lastAi = 0L
     val running: Boolean get() = busy.get()
 
     private val client: OkHttpClient by lazy {
@@ -103,6 +110,63 @@ object MedWatch {
     /** Pichhli khoj me kaunsa source chala, kaunsa nahi (har line alag). */
     fun lastLines(c: Context): List<String> = prefs(c).getString("lines", "").orEmpty().lines().filter { it.isNotBlank() }
 
+    // ---------- Depth card ----------
+
+    fun item(c: Context, id: String): MedWatchLogic.Item? = items(c).firstOrNull { it.id == id }
+
+    /** Notification se aaye to kis khabar ka card khulna hai (ek baar padhne par mit jaata hai). */
+    fun takeOpenId(c: Context): String {
+        val id = prefs(c).getString("open_id", "").orEmpty()
+        if (id.isNotEmpty()) prefs(c).edit().putString("open_id", "").apply()
+        return id
+    }
+
+    private fun cardMap(c: Context): JSONObject = try {
+        JSONObject(prefs(c).getString("cards", "{}").orEmpty())
+    } catch (e: JSONException) {
+        JSONObject()
+    }
+
+    fun cachedCard(c: Context, id: String): MedWatchLogic.Card? =
+        cardMap(c).optJSONObject(id)?.let { MedWatchLogic.cardFromJson(it) }
+
+    private fun saveCard(c: Context, id: String, card: MedWatchLogic.Card) {
+        val map = cardMap(c)
+        map.put(id, MedWatchLogic.cardToJson(card))
+        while (map.length() > MAX_CARDS) {
+            val oldest = map.keys().asSequence().minByOrNull { map.optJSONObject(it)?.optLong("at") ?: 0L } ?: break
+            map.remove(oldest)
+        }
+        prefs(c).edit().putString("cards", map.toString()).apply()
+    }
+
+    class CardResult(val card: MedWatchLogic.Card?, val error: String)
+
+    /** Khabar ka depth card. Pehle yaad rakha hua; force par naya. AI ko sirf fetch kiya hua text milta hai. */
+    fun depthCard(c: Context, item: MedWatchLogic.Item, force: Boolean): CardResult {
+        if (!force) cachedCard(c, item.id)?.let { return CardResult(it, "") }
+        val key = SecureStore(c.getSharedPreferences("sahayak", Context.MODE_PRIVATE)).load()
+        if (key.isEmpty()) return CardResult(null, "Pehle Sahayak ki settings me Gemini key daalo.")
+        var abstract = ""
+        if (item.id.startsWith("pm:")) {
+            val g = get(MedWatchLogic.efetchUrl(item.id.removePrefix("pm:")))
+            g.body?.let { abstract = MedWatchLogic.abstractFrom(it) }
+            pause(PUBMED_GAP_MS)
+        }
+        val source = MedWatchLogic.sourceText(item, abstract)
+        // AI calls ke beech gap, taaki free limit na khatam ho
+        val wait = CARD_GAP_MS - (System.currentTimeMillis() - lastAi)
+        if (wait > 0) pause(wait)
+        val planner = Planner(GeminiLive.newClient(), key, 60L)
+        val raw = planner.medCard(MedWatchLogic.CARD_RULES, source)
+        lastAi = System.currentTimeMillis()
+        if (raw == null) return CardResult(null, planner.lastError.ifEmpty { "AI se jawab nahi mila. Thodi der baad try karo." })
+        val card = MedWatchLogic.parseCard(raw, source, if (abstract.isEmpty()) "title" else "abstract", System.currentTimeMillis())
+            ?: return CardResult(null, "AI ka jawab samajh nahi aaya. Dobara try karo.")
+        saveCard(c, item.id, card)
+        return CardResult(card, "")
+    }
+
     // ---------- Khud khoj, alert, digest ----------
 
     fun autoOn(c: Context) = prefs(c).getBoolean("auto", false)
@@ -160,10 +224,13 @@ object MedWatch {
         val done = alerted(c)
         val list = MedWatchLogic.alertable(items(c), done, now)
         if (list.isEmpty()) return
+        // Ek hi khabar ho to notification par tap se seedha uska depth card khule
+        prefs(c).edit().putString("open_id", if (list.size == 1) list[0].id else "").apply()
         val body = if (list.size == 1) list[0].title else MedWatchLogic.digestText(list)
         Watcher.alertNow(
             c, NOTE_ALERT, "🩺 " + (if (list.size == 1) "Zaroori medical khabar" else "${list.size} zaroori medical khabrein"),
-            body.take(300), list[0].link.takeIf { list.size == 1 }.orEmpty(), MedWatchActivity::class.java
+            body.take(300), list[0].link.takeIf { list.size == 1 }.orEmpty(),
+            if (list.size == 1) MedWatchDetailActivity::class.java else MedWatchActivity::class.java
         )
         val keep = (list.map { it.id } + done).take(MAX_ALERTED).toSet()
         prefs(c).edit().putStringSet("alerted", keep).apply()

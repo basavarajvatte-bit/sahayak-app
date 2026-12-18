@@ -261,4 +261,72 @@ class MedWatchLogicTest {
         val after = MedWatchLogic.nextDigestAt(at + 1000L, 8, ist)
         assertEquals(24 * 3_600_000L, after - at)
     }
+
+    // ---------- Phase 3: depth card aur aankda-match ----------
+
+    private val source = "Title: Drug X in heart failure\nSource: NEJM\nAbstract:\nRandomized trial of 1,200 patients. HR 0.78 (95% CI 0.65-0.93). Follow-up 2.5 years."
+
+    @Test fun numbersAreNormalised() {
+        val n = MedWatchLogic.numbersIn("1,200 patients, HR 0.50, 95% CI 0.65-0.93, 2.5 years")
+        assertTrue("1200" in n && "0.5" in n && "95" in n && "0.65" in n && "0.93" in n && "2.5" in n)
+    }
+
+    @Test fun guardKeepsProvenNumbersAndDropsInvented() {
+        val proven = MedWatchLogic.numbersIn(source)
+        val (text, cut) = MedWatchLogic.guardText("1200 mareez the. HR 0.78 tha. NNT 25 tha. Dose 40 mg di jaati hai.", proven)
+        assertEquals(2, cut)
+        assertTrue(text.contains("1200 mareez the."))
+        assertTrue(text.contains("HR 0.78 tha."))
+        assertFalse(text.contains("NNT 25"))
+        assertFalse(text.contains("40 mg"))
+        // peeche peeche hate vakya ek hi note banate hain
+        assertEquals(1, Regex(Regex.escape(MedWatchLogic.NOT_IN_SOURCE)).findAll(text).count())
+    }
+
+    @Test fun smallWholeNumbersNeedNoProof() {
+        val (text, cut) = MedWatchLogic.guardText("3 cheezein yaad rakho. 2 goliyan.", MedWatchLogic.numbersIn(source))
+        assertEquals(0, cut)
+        assertTrue(text.contains("3 cheezein"))
+    }
+
+    @Test fun parsesCardAndGuardsEveryField() {
+        val raw = "```json\n{\"new\":\"Naya trial aaya.\",\"change\":\"pata nahi\",\"evidence\":\"1200 mareez. HR 0.78. NNT 25.\"," +
+            "\"practice\":[\"Dose 100 mg\"],\"india\":\"\",\"exam\":\"HR yaad rakho\"}\n```"
+        val card = MedWatchLogic.parseCard(raw, source, "abstract", 5L)!!
+        assertEquals("Naya trial aaya.", card.fields["new"])
+        assertEquals(MedWatchLogic.UNKNOWN, card.fields["change"])
+        assertEquals(MedWatchLogic.UNKNOWN, card.fields["india"])
+        assertTrue(card.fields["evidence"]!!.contains("HR 0.78."))
+        assertFalse(card.fields["evidence"]!!.contains("NNT 25"))
+        assertEquals(MedWatchLogic.NOT_IN_SOURCE, card.fields["practice"])
+        assertEquals(2, card.removed)
+        assertEquals(MedWatchLogic.CARD_KEYS, card.fields.keys.toList())
+    }
+
+    @Test fun badAiAnswerGivesNoCard() {
+        assertEquals(null, MedWatchLogic.parseCard("sorry, I cannot", source, "title", 1L))
+        assertEquals(null, MedWatchLogic.parseCard("{\"x\":1}", source, "title", 1L))
+    }
+
+    @Test fun cardSurvivesSaving() {
+        val card = MedWatchLogic.parseCard("{\"new\":\"A\",\"exam\":\"B\"}", source, "title", 9L)!!
+        val back = MedWatchLogic.cardFromJson(MedWatchLogic.cardToJson(card))!!
+        assertEquals(card.fields, back.fields)
+        assertEquals("title", back.basis)
+        assertEquals(9L, back.at)
+    }
+
+    @Test fun readsAbstractFromPubmedXml() {
+        val xml = "<PubmedArticle><Abstract><AbstractText Label=\"BACKGROUND\">Heart &amp; failure.</AbstractText>" +
+            "<AbstractText Label=\"RESULTS\">HR was <i>0.78</i>.</AbstractText></Abstract></PubmedArticle>"
+        assertEquals("BACKGROUND: Heart & failure.\nRESULTS: HR was 0.78.", MedWatchLogic.abstractFrom(xml))
+        assertEquals("", MedWatchLogic.abstractFrom("<PubmedArticle></PubmedArticle>"))
+    }
+
+    @Test fun sourceTextHoldsTitleAndAbstract() {
+        val i = item("pm:1", "Drug X in heart failure")
+        val withAbstract = MedWatchLogic.sourceText(i, "HR 0.78.")
+        assertTrue(withAbstract.contains("Title: Drug X in heart failure") && withAbstract.contains("HR 0.78."))
+        assertTrue(MedWatchLogic.sourceText(i, "").contains("Only the headline"))
+    }
 }

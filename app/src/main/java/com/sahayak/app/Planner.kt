@@ -117,6 +117,21 @@ class Planner(http: OkHttpClient, private val apiKey: String, timeoutSeconds: Lo
     fun explainNews(text: String): String? =
         ask(Lang.ai(NEWS_RULES), JSONArray().put(JSONObject().put("text", text)), 0.2, DEPTH_TOKENS, json = true, models = DEPTH_MODELS)
 
+    /** Medical Watch: di hui source-text se hi JSON card (Google search nahi, taaki sirf source ka text rahe). */
+    fun medCard(rules: String, text: String): String? {
+        val parts = JSONArray().put(JSONObject().put("text", text))
+        for (round in 0 until 2) {
+            ask(Lang.ai(rules), parts, 0.1, MED_CARD_TOKENS, json = true, models = DEPTH_MODELS)?.let { return it }
+            if (!lastError.contains("busy")) break
+            try {
+                Thread.sleep(BUSY_WAIT_MS)
+            } catch (e: InterruptedException) {
+                break
+            }
+        }
+        return null
+    }
+
     /** Pattern study: kya ye headings sach mein us ghatna ki khabar hain, aur kis company ki. */
     fun patternCheck(text: String): String? =
         ask(PATTERN_RULES, JSONArray().put(JSONObject().put("text", text)), 0.0, PATTERN_TOKENS, json = true, models = DEPTH_MODELS)
@@ -336,6 +351,7 @@ class Planner(http: OkHttpClient, private val apiKey: String, timeoutSeconds: Lo
     companion object {
         private const val TIMEOUT_SECONDS = 6L
         private const val DEPTH_TOKENS = 6_144
+        private const val MED_CARD_TOKENS = 3_072
         private const val BUSY_WAIT_MS = 4_000L
         private const val PATTERN_TOKENS = 3_072
         private const val PATTERN_RULES = """You check Indian stock market news headlines for an event study. You get numbered lines, each with a pattern name and a headline. For each line decide whether the headline reports that exact event as actually announced or done by specific companies listed on NSE or BSE in India. Reply with JSON only:
