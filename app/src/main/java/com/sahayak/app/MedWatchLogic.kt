@@ -202,6 +202,48 @@ object MedWatchLogic {
         return dedupe(recent).sortedByDescending { it.date }.take(KEEP_ITEMS)
     }
 
+    // ---------- Alert aur digest ----------
+
+    const val ALERT_SCORE = 80
+    const val DIGEST_COUNT = 5
+    const val MAX_ALERTS = 3
+    const val DIGEST_HOUR = 8
+    const val AUTO_HOURS = 6
+
+    /** "Bahut zaroori" (lal), "Zaroori" (narangi) ya khaali. */
+    fun level(score: Int): String = when {
+        score >= ALERT_SCORE -> "🔴 Bahut zaroori"
+        score >= 60 -> "🟠 Zaroori"
+        else -> ""
+    }
+
+    /** Alert ke layak: na dekhi hui, score ooncha, pichhle 3 din ki, aur pehle alert na gayi ho. Sabse upar wali pehle. */
+    fun alertable(items: List<Item>, alerted: Set<String>, now: Long): List<Item> =
+        items.filter { !it.seen && it.score >= ALERT_SCORE && it.id !in alerted && (it.date <= 0L || now - it.date <= 3 * DAY) }
+            .sortedByDescending { rank(it, now) }
+            .take(MAX_ALERTS)
+
+    /** Roz ka digest: pichhle 2 din ki top 5 (score se). */
+    fun digest(items: List<Item>, now: Long): List<Item> =
+        items.filter { it.date <= 0L || now - it.date <= 2 * DAY }
+            .sortedByDescending { rank(it, now) }
+            .take(DIGEST_COUNT)
+
+    fun digestText(items: List<Item>): String =
+        items.mapIndexed { n, i -> "${n + 1}. ${i.title.take(110)}" }.joinToString("\n")
+
+    /** Agla digest kab: aaj ka samay nikal gaya ho to kal. */
+    fun nextDigestAt(now: Long, hour: Int, zone: TimeZone): Long {
+        val cal = java.util.Calendar.getInstance(zone)
+        cal.timeInMillis = now
+        cal.set(java.util.Calendar.HOUR_OF_DAY, hour)
+        cal.set(java.util.Calendar.MINUTE, 0)
+        cal.set(java.util.Calendar.SECOND, 0)
+        cal.set(java.util.Calendar.MILLISECOND, 0)
+        if (cal.timeInMillis <= now) cal.add(java.util.Calendar.DAY_OF_MONTH, 1)
+        return cal.timeInMillis
+    }
+
     // ---------- Feed dikhana ----------
 
     /** Feed me kaun upar: score + taaza hone ka bonus + na dekhi hui ka bonus. */

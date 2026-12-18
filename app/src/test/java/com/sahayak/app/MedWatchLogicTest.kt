@@ -224,4 +224,41 @@ class MedWatchLogicTest {
         assertTrue(MedWatchLogic.decode("bad").isEmpty())
         assertTrue(MedWatchLogic.decode("[{\"id\":\"\"}]").isEmpty())
     }
+
+    @Test fun alertsOnlyImportantNewOnes() {
+        val big = item("big", "FDA issues new safety warning for drug Z").copy(score = 90)
+        val seen = item("seen", "Old safety news", seen = true).copy(score = 95)
+        val low = item("low", "Minor cohort note").copy(score = 40)
+        val old = item("old", "Very old warning", ageDays = 10).copy(score = 90)
+        val done = item("done", "Already alerted warning").copy(score = 90)
+        val list = MedWatchLogic.alertable(listOf(low, seen, big, old, done), setOf("done"), now)
+        assertEquals(listOf("big"), list.map { it.id })
+    }
+
+    @Test fun alertsAreCapped() {
+        val many = (1..6).map { item("m$it", "alpha$it beta$it gamma$it delta$it").copy(score = 90) }
+        assertEquals(MedWatchLogic.MAX_ALERTS, MedWatchLogic.alertable(many, emptySet(), now).size)
+    }
+
+    @Test fun digestTopFiveRecent() {
+        val items = (1..8).map { item("d$it", "alpha$it beta$it gamma$it delta$it").copy(score = 50 + it) } +
+            item("older", "Ancient high one", ageDays = 20).copy(score = 100)
+        val d = MedWatchLogic.digest(items, now)
+        assertEquals(5, d.size)
+        assertEquals("d8", d[0].id)
+        assertFalse(d.any { it.id == "older" })
+        assertTrue(MedWatchLogic.digestText(d).startsWith("1. "))
+    }
+
+    @Test fun levelsAndNextDigest() {
+        assertEquals("🔴 Bahut zaroori", MedWatchLogic.level(85))
+        assertEquals("🟠 Zaroori", MedWatchLogic.level(65))
+        assertEquals("", MedWatchLogic.level(30))
+        val ist = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+        val morning = MedWatchLogic.parseDate("2026-12-18") + 1000L // 05:30 IST
+        val at = MedWatchLogic.nextDigestAt(morning, 8, ist)
+        assertTrue(at > morning && at - morning < 3 * 3_600_000L)
+        val after = MedWatchLogic.nextDigestAt(at + 1000L, 8, ist)
+        assertEquals(24 * 3_600_000L, after - at)
+    }
 }

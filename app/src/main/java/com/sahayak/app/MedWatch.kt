@@ -1,9 +1,13 @@
 package com.sahayak.app
 
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -18,6 +22,14 @@ object MedWatch {
     private const val TOPIC_DAYS = 90
     private const val PER_SEARCH = 6
     private const val MAX_PUBMED_IDS = 120
+
+    const val ACTION_AUTO = "com.sahayak.app.MEDWATCH_AUTO"
+    const val ACTION_DIGEST = "com.sahayak.app.MEDWATCH_DIGEST"
+    private const val CODE_AUTO = 7_911
+    private const val CODE_DIGEST = 7_912
+    private const val NOTE_ALERT = 7_920
+    private const val NOTE_DIGEST = 7_930
+    private const val MAX_ALERTED = 400
 
     private val busy = AtomicBoolean(false)
     val running: Boolean get() = busy.get()
@@ -90,6 +102,82 @@ object MedWatch {
 
     /** Pichhli khoj me kaunsa source chala, kaunsa nahi (har line alag). */
     fun lastLines(c: Context): List<String> = prefs(c).getString("lines", "").orEmpty().lines().filter { it.isNotBlank() }
+
+    // ---------- Khud khoj, alert, digest ----------
+
+    fun autoOn(c: Context) = prefs(c).getBoolean("auto", false)
+    fun digestOn(c: Context) = prefs(c).getBoolean("digest", false)
+
+    private fun alerted(c: Context): Set<String> = prefs(c).getStringSet("alerted", null)?.toSet() ?: emptySet()
+
+    private fun pending(c: Context, action: String, code: Int) = PendingIntent.getBroadcast(
+        c, code, Intent(c, WorkReceiver::class.java).setAction(action),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+
+    private fun arm(c: Context, action: String, code: Int, at: Long) {
+        val manager = c.getSystemService(AlarmManager::class.java)
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S || manager.canScheduleExactAlarms()) {
+            val show = PendingIntent.getActivity(c, code, Intent(c, MedWatchActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            manager.setAlarmClock(AlarmManager.AlarmClockInfo(at, show), pending(c, action, code))
+        } else {
+            manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending(c, action, code))
+        }
+    }
+
+    private fun cancel(c: Context, action: String, code: Int) {
+        c.getSystemService(AlarmManager::class.java).cancel(pending(c, action, code))
+    }
+
+    private fun armAuto(c: Context) =
+        arm(c, ACTION_AUTO, CODE_AUTO, System.currentTimeMillis() + MedWatchLogic.AUTO_HOURS * 3_600_000L)
+
+    private fun armDigest(c: Context) =
+        arm(c, ACTION_DIGEST, CODE_DIGEST, MedWatchLogic.nextDigestAt(System.currentTimeMillis(), MedWatchLogic.DIGEST_HOUR, TimeZone.getDefault()))
+
+    fun setAuto(c: Context, on: Boolean) {
+        prefs(c).edit().putBoolean("auto", on).apply()
+        if (on) armAuto(c) else cancel(c, ACTION_AUTO, CODE_AUTO)
+    }
+
+    fun setDigest(c: Context, on: Boolean) {
+        prefs(c).edit().putBoolean("digest", on).apply()
+        if (on) armDigest(c) else cancel(c, ACTION_DIGEST, CODE_DIGEST)
+    }
+
+    /** Phone chalu hone par alarm dobara. */
+    fun rearm(c: Context) {
+        if (autoOn(c)) armAuto(c)
+        if (digestOn(c)) armDigest(c)
+    }
+
+    /** Alarm se: nayi khoj, phir sirf bahut zaroori naye par alert. Ek hi alert dobara nahi. */
+    fun runAuto(c: Context) {
+        if (!autoOn(c)) return
+        armAuto(c)
+        if (refresh(c) == null) return
+        val now = System.currentTimeMillis()
+        val done = alerted(c)
+        val list = MedWatchLogic.alertable(items(c), done, now)
+        if (list.isEmpty()) return
+        val body = if (list.size == 1) list[0].title else MedWatchLogic.digestText(list)
+        Watcher.alertNow(
+            c, NOTE_ALERT, "🩺 " + (if (list.size == 1) "Zaroori medical khabar" else "${list.size} zaroori medical khabrein"),
+            body.take(300), list[0].link.takeIf { list.size == 1 }.orEmpty(), MedWatchActivity::class.java
+        )
+        val keep = (list.map { it.id } + done).take(MAX_ALERTED).toSet()
+        prefs(c).edit().putStringSet("alerted", keep).apply()
+    }
+
+    /** Roz subah: top 5 ka digest. Khoj pehle karta hai taaki taaza ho. */
+    fun runDigest(c: Context) {
+        if (!digestOn(c)) return
+        armDigest(c)
+        refresh(c)
+        val top = MedWatchLogic.digest(items(c), System.currentTimeMillis())
+        if (top.isEmpty()) return
+        Watcher.alertNow(c, NOTE_DIGEST, "🩺 Aaj ki Medical Watch: top ${top.size}", MedWatchLogic.digestText(top), "", MedWatchActivity::class.java)
+    }
 
     // ---------- Internet ----------
 

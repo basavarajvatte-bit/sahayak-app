@@ -186,6 +186,12 @@ class WorkReceiver : BroadcastReceiver() {
             Thread { Watcher.run(app, true) }.start()
             return
         }
+        if (intent.action == MedWatch.ACTION_AUTO || intent.action == MedWatch.ACTION_DIGEST) {
+            val app = context.applicationContext
+            val digest = intent.action == MedWatch.ACTION_DIGEST
+            Thread { if (digest) MedWatch.runDigest(app) else MedWatch.runAuto(app) }.start()
+            return
+        }
         if (intent.action == Patterns.ACTION) {
             val app = context.applicationContext
             Thread { Patterns.run(app, true) }.start()
@@ -220,6 +226,7 @@ class WorkReceiver : BroadcastReceiver() {
                     ReelsQueue.rearm(context)
                     Watcher.rearm(context)
                     Market.rearm(context)
+                    MedWatch.rearm(context)
                 }
             } finally {
                 result.finish()

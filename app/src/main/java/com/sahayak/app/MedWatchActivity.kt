@@ -215,6 +215,8 @@ class MedWatchActivity : Activity() {
             topMargin = dp(10)
         }
         addView(text((if (i.seen) "" else "🆕 ") + i.title, 16f, !i.seen))
+        val level = MedWatchLogic.level(i.score)
+        if (level.isNotEmpty()) addView(text(level, 12f, true, if (i.score >= MedWatchLogic.ALERT_SCORE) 0xFFC62828.toInt() else 0xFFEF6C00.toInt()))
         val tags = i.tags.joinToString(" · ")
         val sp = i.specialties.take(2).joinToString(", ")
         val meta = listOf(tags, sp, i.source, MedWatchLogic.ago(i.date, now)).filter { it.isNotEmpty() }.joinToString(" | ")
@@ -235,6 +237,20 @@ class MedWatchActivity : Activity() {
     // ---------- Watchlist ----------
 
     private fun buildWatch() {
+        watchBox.addView(text("Khud khabar", 17f, true))
+        watchBox.addView(CheckBox(this).apply {
+            text = "Har ${MedWatchLogic.AUTO_HOURS} ghante khud dhoondo, bahut zaroori par alert do"
+            textSize = 15f
+            isChecked = MedWatch.autoOn(this@MedWatchActivity)
+            setOnCheckedChangeListener { _, on -> MedWatch.setAuto(this@MedWatchActivity, on) }
+        })
+        watchBox.addView(CheckBox(this).apply {
+            text = "Roz subah ${MedWatchLogic.DIGEST_HOUR} baje aaj ki top ${MedWatchLogic.DIGEST_COUNT} khabrein"
+            textSize = 15f
+            isChecked = MedWatch.digestOn(this@MedWatchActivity)
+            setOnCheckedChangeListener { _, on -> MedWatch.setDigest(this@MedWatchActivity, on) }
+        })
+        watchBox.addView(text("🔴 Bahut zaroori = guideline, safety warning, meta-analysis jaisi pakki khabar. Same khabar ka alert dobara nahi aata.", 12f, false, 0xFF55607A.toInt()))
         watchBox.addView(text("Kin vishayon par nazar rakhni hai?", 17f, true))
         watchBox.addView(text("Jo tick hain, unka naya research milta rahega. Khoj ke liye '📰 Feed' me '🔄 Abhi naya dhoondo' dabao.", 13f, false, 0xFF55607A.toInt()))
         val on = MedWatch.specialtiesOn(this)
