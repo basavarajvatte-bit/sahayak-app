@@ -184,9 +184,10 @@ class MedWatchActivity : Activity() {
         val top = MedWatchLogic.weekly(MedWatch.items(this), now)
         weekList.removeAllViews()
         if (top.isEmpty()) weekList.addView(text("Abhi kuch nahi. '📰 Feed' me '🔄 Abhi naya dhoondo' dabao.", 15f))
+        val cards = MedWatch.cards(this)
         top.forEachIndexed { n, i ->
             weekList.addView(text("#${n + 1}", 14f, true, 0xFF2D4A8A.toInt()))
-            weekList.addView(card(i, now))
+            weekList.addView(card(i, now, MedWatchLogic.examOf(cards[i.id])))
         }
     }
 
@@ -206,6 +207,14 @@ class MedWatchActivity : Activity() {
             })
         }
         savedBox.addView(savedSearch)
+        savedBox.addView(button("📝 Exam pointers copy karo") {
+            val text = MedWatchLogic.examList(MedWatchLogic.searchSaved(MedWatch.saved(this), ""), MedWatch.cards(this))
+            if (text.isEmpty()) {
+                Toast.makeText(this, "Abhi koi exam pointer nahi. Saved khabar ka card kholo, wahan banta hai.", Toast.LENGTH_LONG).show()
+            } else {
+                copyText(text)
+            }
+        })
         savedList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         savedBox.addView(savedList)
     }
@@ -215,12 +224,13 @@ class MedWatchActivity : Activity() {
         val now = System.currentTimeMillis()
         val all = MedWatch.saved(this)
         val shown = MedWatchLogic.searchSaved(all, savedSearch.text.toString())
+        val cards = MedWatch.cards(this)
         savedList.removeAllViews()
         if (shown.isEmpty()) {
             savedList.addView(text(if (all.isEmpty()) "Abhi kuch save nahi. Kisi khabar ke card me '🔖 Save karo' dabao." else "Kuch nahi mila.", 15f))
         }
         for (s in shown) {
-            val box = card(s.item, now)
+            val box = card(s.item, now, MedWatchLogic.examOf(cards[s.item.id]))
             if (s.note.isNotBlank()) box.addView(text("📝 " + s.note, 14f))
             savedList.addView(box)
         }
@@ -302,11 +312,12 @@ class MedWatchActivity : Activity() {
                 )
             )
         }
-        shown.take(MAX_SHOWN).forEach { listBox.addView(card(it, now)) }
+        val cards = MedWatch.cards(this)
+        shown.take(MAX_SHOWN).forEach { listBox.addView(card(it, now, MedWatchLogic.examOf(cards[it.id]))) }
         if (shown.size > MAX_SHOWN) listBox.addView(text("Upar ki $MAX_SHOWN dikhayi. Filter lagao to aur milengi.", 13f, false, 0xFF55607A.toInt()))
     }
 
-    private fun card(i: MedWatchLogic.Item, now: Long) = LinearLayout(this).apply {
+    private fun card(i: MedWatchLogic.Item, now: Long, exam: String = "") = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(14), dp(10), dp(14), dp(10))
         background = GradientDrawable().apply {
@@ -324,6 +335,7 @@ class MedWatchActivity : Activity() {
         val sp = i.specialties.take(2).joinToString(", ")
         val meta = listOf(tags, sp, i.source, MedWatchLogic.ago(i.date, now)).filter { it.isNotEmpty() }.joinToString(" | ")
         addView(text(meta, 12f, false, 0xFF55607A.toInt()))
+        if (exam.isNotEmpty()) addView(text("📝 " + exam, 13f, false, 0xFF2D4A8A.toInt()))
         setOnClickListener { openItem(i) }
     }
 

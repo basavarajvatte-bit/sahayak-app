@@ -395,4 +395,39 @@ class MedWatchLogicTest {
         assertTrue(text.endsWith(MedWatchLogic.DISCLAIMER))
         assertFalse(MedWatchLogic.shareText(i, "", null).contains("Mera note"))
     }
+
+    // ---------- Phase 5: India aur exam pointers ----------
+
+    @Test fun indiaOfficialItemsGetTagAndBonus() {
+        val dcgi = MedWatchLogic.tagsFor("DCGI permits new TB drug", "PIB", emptyList(), false)
+        assertTrue(MedWatchLogic.T_INDIA in dcgi)
+        val nsq = MedWatchLogic.tagsFor("CDSCO flags 50 drug samples as not of standard quality", "The Hindu", emptyList(), false)
+        assertTrue(MedWatchLogic.T_SAFETY in nsq && MedWatchLogic.T_INDIA in nsq)
+        val plain = MedWatchLogic.score(listOf(MedWatchLogic.T_APPROVAL), emptyList(), "Regulator approves new TB drug", "Mint")
+        val official = MedWatchLogic.score(listOf(MedWatchLogic.T_APPROVAL), emptyList(), "CDSCO approves new TB drug", "Mint")
+        assertEquals(plain + 5, official)
+    }
+
+    @Test fun indiaQueriesAreMarkedIndia() {
+        val india = MedWatchLogic.NEWS_QUERIES.filter { it.india }.map { it.query }
+        assertTrue(india.any { it.contains("CDSCO") } && india.any { it.contains("ICMR") } && india.any { it.contains("PIB") })
+        assertTrue(india.any { it.contains("not of standard quality") })
+        assertTrue(MedWatchLogic.newsUrl(india[0]).startsWith("https://news.google.com/rss/search?q="))
+    }
+
+    @Test fun examPointersOnlyWhereCardHasOne() {
+        val a = item("a", "Drug X in heart failure")
+        val b = item("b", "Dengue guideline update")
+        val c = item("c", "Third")
+        val saved = MedWatchLogic.withSaved(MedWatchLogic.withSaved(MedWatchLogic.withSaved(emptyList(), a, "", 1L), b, "", 2L), c, "", 3L)
+        val withExam = MedWatchLogic.parseCard("{\"exam\":\"HR yaad rakho\"}", "Title: x", "title", 1L)!!
+        val noExam = MedWatchLogic.parseCard("{\"new\":\"x\",\"exam\":\"pata nahi\"}", "Title: x", "title", 1L)!!
+        val cards = mapOf("a" to withExam, "b" to noExam)
+        assertEquals("HR yaad rakho", MedWatchLogic.examOf(withExam))
+        assertEquals("", MedWatchLogic.examOf(noExam))
+        assertEquals("", MedWatchLogic.examOf(null))
+        val list = MedWatchLogic.examList(MedWatchLogic.searchSaved(saved, ""), cards)
+        assertEquals("📝 Exam pointers\n1. Drug X in heart failure -> HR yaad rakho", list)
+        assertEquals("", MedWatchLogic.examList(saved, emptyMap()))
+    }
 }

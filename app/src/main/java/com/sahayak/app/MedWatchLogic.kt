@@ -94,7 +94,8 @@ object MedWatchLogic {
         "\\b(outbreak|outbreaks|epidemic|pandemic|public health emergency|health advisory|health alert|nipah|marburg|ebola|cholera|mpox|monkeypox|h5n1|bird flu)\\b",
         RegexOption.IGNORE_CASE
     )
-    private val INDIA = Regex("\\b(india|indian|cdsco|icmr|mohfw|aiims|nmc|pib)\\b", RegexOption.IGNORE_CASE)
+    private val INDIA = Regex("\\b(india|indian|cdsco|dcgi|drugs controller|icmr|mohfw|aiims|nmc|pib)\\b", RegexOption.IGNORE_CASE)
+    private val INDIA_OFFICIAL = Regex("\\b(cdsco|dcgi|drugs controller|icmr|mohfw|ministry of health)\\b", RegexOption.IGNORE_CASE)
     private val GUIDE = Regex("\\b(guideline|guidelines|consensus statement|position statement|clinical practice recommendations?)\\b", RegexOption.IGNORE_CASE)
     private val PHASE3 = Regex("\\b(phase 3|phase iii|randomi[sz]ed)\\b", RegexOption.IGNORE_CASE)
     private val REVIEW = Regex("\\b(meta-analysis|meta analysis|systematic review)\\b", RegexOption.IGNORE_CASE)
@@ -134,6 +135,8 @@ object MedWatchLogic {
         if (s == 30 && (types.contains("case reports") || title.contains("case report", ignoreCase = true))) s = 20
         if (s == 30 && title.contains("cohort", ignoreCase = true)) s = 45
         if (LANDMARK.containsMatchIn(title)) s += 10
+        // India ke sarkari sources (CDSCO, ICMR...) ki khabar aapke kaam ki zyada hoti hai
+        if (INDIA_OFFICIAL.containsMatchIn("$title $source")) s += 5
         if (HYPE.containsMatchIn(title)) s -= 10
         val src = source.lowercase()
         if (TOP_JOURNALS.any { src.contains(it) }) s += 8
@@ -302,7 +305,10 @@ object MedWatchLogic {
         Q("WHO disease outbreak news", false),
         Q("CDSCO approval OR CDSCO alert drug", true),
         Q("ICMR guidelines OR advisory", true),
-        Q("India health ministry advisory disease", true)
+        Q("India health ministry advisory disease", true),
+        Q("PIB health ministry OR \"Ministry of Health and Family Welfare\" announces", true),
+        Q("CDSCO NSQ OR \"not of standard quality\" drug alert", true),
+        Q("DCGI OR \"Drugs Controller General of India\" approves OR permission", true)
     )
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
@@ -640,5 +646,21 @@ Strict rules:
         }
         sb.append("\n\n").append(DISCLAIMER)
         return sb.toString()
+    }
+
+    // ---------- Exam pointers ----------
+
+    /** Card ka exam pointer; "pata nahi" ya hataya hua ho to khaali. */
+    fun examOf(card: Card?): String =
+        card?.fields?.get("exam")?.takeIf { it.isNotBlank() && it != UNKNOWN && it != NOT_IN_SOURCE }.orEmpty()
+
+    /** Revision list: save ki hui khabron ke exam pointer (jinka depth card ban chuka hai). Koi na ho to khaali. */
+    fun examList(saved: List<Saved>, cards: Map<String, Card>): String {
+        val lines = saved.mapNotNull { s ->
+            val pointer = examOf(cards[s.item.id])
+            if (pointer.isEmpty()) null else s.item.title.take(100) + " -> " + pointer
+        }
+        if (lines.isEmpty()) return ""
+        return "📝 Exam pointers\n" + lines.mapIndexed { n, l -> "${n + 1}. $l" }.joinToString("\n")
     }
 }

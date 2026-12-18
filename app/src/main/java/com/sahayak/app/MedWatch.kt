@@ -146,6 +146,14 @@ object MedWatch {
         JSONObject()
     }
 
+    /** Saare yaad rakhe hue cards (id se). Feed me exam pointer dikhane ke liye. */
+    fun cards(c: Context): Map<String, MedWatchLogic.Card> {
+        val map = cardMap(c)
+        val out = LinkedHashMap<String, MedWatchLogic.Card>()
+        for (id in map.keys()) map.optJSONObject(id)?.let { o -> MedWatchLogic.cardFromJson(o)?.let { out[id] = it } }
+        return out
+    }
+
     fun cachedCard(c: Context, id: String): MedWatchLogic.Card? =
         cardMap(c).optJSONObject(id)?.let { MedWatchLogic.cardFromJson(it) }
 
