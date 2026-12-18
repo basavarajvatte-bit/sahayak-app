@@ -5,7 +5,12 @@ import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -28,6 +33,12 @@ class MedWatchActivity : Activity() {
 
     private lateinit var feedBox: LinearLayout
     private lateinit var watchBox: LinearLayout
+    private lateinit var weekBox: LinearLayout
+    private lateinit var savedBox: LinearLayout
+    private lateinit var weekList: LinearLayout
+    private lateinit var savedList: LinearLayout
+    private lateinit var savedSearch: EditText
+    private var tab = 0
     private lateinit var statusView: TextView
     private lateinit var sourcesView: TextView
     private lateinit var refreshBtn: Button
@@ -92,23 +103,31 @@ class MedWatchActivity : Activity() {
 
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val half = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        tabs.addView(button("📰 Feed") { show(true) }, half)
-        tabs.addView(button("⭐ Watchlist") { show(false) }, half)
+        tabs.addView(tabButton("📰 Feed") { show(0) }, half)
+        tabs.addView(tabButton("🏆 Hafta") { show(1) }, half)
+        tabs.addView(tabButton("🔖 Saved") { show(2) }, half)
+        tabs.addView(tabButton("⭐ Watch") { show(3) }, half)
         page.addView(tabs)
 
         feedBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         watchBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        weekBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        savedBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         page.addView(feedBox)
+        page.addView(weekBox)
+        page.addView(savedBox)
         page.addView(watchBox)
         buildFeed()
+        buildWeek()
+        buildSaved()
         buildWatch()
-        show(true)
+        show(0)
         if (MedWatch.lastRun(this) == 0L && !MedWatch.running) startRefresh()
     }
 
     override fun onResume() {
         super.onResume()
-        render()
+        showTab()
     }
 
     override fun onDestroy() {
@@ -116,10 +135,95 @@ class MedWatchActivity : Activity() {
         worker.shutdown()
     }
 
-    private fun show(feed: Boolean) {
-        feedBox.visibility = if (feed) View.VISIBLE else View.GONE
-        watchBox.visibility = if (feed) View.GONE else View.VISIBLE
-        if (feed) render() else renderTopics()
+    private fun tabButton(words: String, action: () -> Unit) = button(words, action).apply {
+        textSize = 12f
+        setPadding(dp(2), 0, dp(2), 0)
+    }
+
+    private fun show(which: Int) {
+        tab = which
+        showTab()
+    }
+
+    private fun showTab() {
+        feedBox.visibility = if (tab == 0) View.VISIBLE else View.GONE
+        weekBox.visibility = if (tab == 1) View.VISIBLE else View.GONE
+        savedBox.visibility = if (tab == 2) View.VISIBLE else View.GONE
+        watchBox.visibility = if (tab == 3) View.VISIBLE else View.GONE
+        when (tab) {
+            0 -> render()
+            1 -> renderWeek()
+            2 -> renderSaved()
+            else -> renderTopics()
+        }
+    }
+
+    private fun copyText(words: String) {
+        val clip = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clip.setPrimaryClip(ClipData.newPlainText("Medical Watch", words))
+        Toast.makeText(this, "Copy ho gaya", Toast.LENGTH_SHORT).show()
+    }
+
+    // ---------- Is hafte ke top 5 ----------
+
+    private fun buildWeek() {
+        weekBox.addView(text("🏆 Is hafte ke 5 sabse bade badlav", 18f, true))
+        weekBox.addView(text("Pichhle 7 din ki khabrein, evidence score se. Kisi par tap karo to uska aasan card khulega.", 13f, false, 0xFF55607A.toInt()))
+        weekBox.addView(button("📋 Ye list copy karo") {
+            val now = System.currentTimeMillis()
+            val top = MedWatchLogic.weekly(MedWatch.items(this), now)
+            if (top.isNotEmpty()) copyText(MedWatchLogic.weeklyText(top, now))
+        })
+        weekList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        weekBox.addView(weekList)
+    }
+
+    private fun renderWeek() {
+        if (!::weekList.isInitialized) return
+        val now = System.currentTimeMillis()
+        val top = MedWatchLogic.weekly(MedWatch.items(this), now)
+        weekList.removeAllViews()
+        if (top.isEmpty()) weekList.addView(text("Abhi kuch nahi. '📰 Feed' me '🔄 Abhi naya dhoondo' dabao.", 15f))
+        top.forEachIndexed { n, i ->
+            weekList.addView(text("#${n + 1}", 14f, true, 0xFF2D4A8A.toInt()))
+            weekList.addView(card(i, now))
+        }
+    }
+
+    // ---------- Saved ----------
+
+    private fun buildSaved() {
+        savedBox.addView(text("🔖 Saved khabrein", 18f, true))
+        savedSearch = EditText(this).apply {
+            hint = "Saved me khojo (naam, note, bimari)"
+            inputType = InputType.TYPE_CLASS_TEXT
+            isSingleLine = true
+            textSize = 16f
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) = renderSaved()
+            })
+        }
+        savedBox.addView(savedSearch)
+        savedList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        savedBox.addView(savedList)
+    }
+
+    private fun renderSaved() {
+        if (!::savedList.isInitialized) return
+        val now = System.currentTimeMillis()
+        val all = MedWatch.saved(this)
+        val shown = MedWatchLogic.searchSaved(all, savedSearch.text.toString())
+        savedList.removeAllViews()
+        if (shown.isEmpty()) {
+            savedList.addView(text(if (all.isEmpty()) "Abhi kuch save nahi. Kisi khabar ke card me '🔖 Save karo' dabao." else "Kuch nahi mila.", 15f))
+        }
+        for (s in shown) {
+            val box = card(s.item, now)
+            if (s.note.isNotBlank()) box.addView(text("📝 " + s.note, 14f))
+            savedList.addView(box)
+        }
     }
 
     // ---------- Feed ----------

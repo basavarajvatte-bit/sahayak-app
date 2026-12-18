@@ -112,7 +112,26 @@ object MedWatch {
 
     // ---------- Depth card ----------
 
-    fun item(c: Context, id: String): MedWatchLogic.Item? = items(c).firstOrNull { it.id == id }
+    fun item(c: Context, id: String): MedWatchLogic.Item? =
+        items(c).firstOrNull { it.id == id } ?: saved(c).firstOrNull { it.item.id == id }?.item
+
+    // ---------- Saved ----------
+
+    fun saved(c: Context): List<MedWatchLogic.Saved> = MedWatchLogic.decodeSaved(prefs(c).getString("saved", "[]").orEmpty())
+
+    fun savedNote(c: Context, id: String): String? = saved(c).firstOrNull { it.item.id == id }?.note
+
+    @Synchronized
+    fun save(c: Context, item: MedWatchLogic.Item, note: String) {
+        val list = MedWatchLogic.withSaved(saved(c), item, note, System.currentTimeMillis())
+        prefs(c).edit().putString("saved", MedWatchLogic.encodeSaved(list)).apply()
+    }
+
+    @Synchronized
+    fun unsave(c: Context, id: String) {
+        prefs(c).edit().putString("saved", MedWatchLogic.encodeSaved(saved(c).filter { it.item.id != id })).apply()
+    }
+
 
     /** Notification se aaye to kis khabar ka card khulna hai (ek baar padhne par mit jaata hai). */
     fun takeOpenId(c: Context): String {

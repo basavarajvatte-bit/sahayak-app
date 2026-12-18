@@ -1,12 +1,18 @@
 package com.sahayak.app
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.text.InputType
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -20,6 +26,7 @@ class MedWatchDetailActivity : Activity() {
     private lateinit var body: LinearLayout
     private lateinit var status: TextView
     private lateinit var again: Button
+    private lateinit var saveBtn: Button
     private var item: MedWatchLogic.Item? = null
     private val time = SimpleDateFormat("d MMM, h:mm a", Locale.ENGLISH)
     private val day = SimpleDateFormat("d MMM yyyy", Locale.ENGLISH)
@@ -88,6 +95,15 @@ class MedWatchDetailActivity : Activity() {
                 Toast.makeText(this, "Link nahi khul paya", Toast.LENGTH_SHORT).show()
             }
         })
+        saveBtn = button("") { toggleSave() }
+        page.addView(saveBtn)
+        val tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val third = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        tools.addView(button("📝 Note") { editNote() }.apply { textSize = 14f }, third)
+        tools.addView(button("📋 Copy") { copyAll() }.apply { textSize = 14f }, third)
+        tools.addView(button("📤 Share") { shareAll() }.apply { textSize = 14f }, third)
+        page.addView(tools)
+        refreshSave()
         status = text("", 13f, false, 0xFF55607A.toInt())
         page.addView(status)
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -96,6 +112,51 @@ class MedWatchDetailActivity : Activity() {
         page.addView(again)
         page.addView(text(MedWatchLogic.DISCLAIMER, 13f, true, 0xFFC62828.toInt()))
         load(false)
+    }
+
+    private fun refreshSave() {
+        val f = item ?: return
+        saveBtn.text = if (MedWatch.savedNote(this, f.id) != null) "✅ Saved hai (hatane ke liye dabao)" else "🔖 Save karo"
+    }
+
+    private fun toggleSave() {
+        val f = item ?: return
+        if (MedWatch.savedNote(this, f.id) != null) MedWatch.unsave(this, f.id) else MedWatch.save(this, f, "")
+        refreshSave()
+    }
+
+    private fun editNote() {
+        val f = item ?: return
+        val input = EditText(this).apply {
+            hint = "Apna note (jaise: OPD me yaad rakhna)"
+            setText(MedWatch.savedNote(this@MedWatchDetailActivity, f.id).orEmpty())
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 3
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Mera note")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                MedWatch.save(this, f, input.text.toString())
+                refreshSave()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun everything(): String {
+        val f = item ?: return ""
+        return MedWatchLogic.shareText(f, MedWatch.savedNote(this, f.id).orEmpty(), MedWatch.cachedCard(this, f.id))
+    }
+
+    private fun copyAll() {
+        val clip = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clip.setPrimaryClip(ClipData.newPlainText("Medical Watch", everything()))
+        Toast.makeText(this, "Copy ho gaya", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun shareAll() {
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, everything()), "Bhejo"))
     }
 
     private fun load(force: Boolean) {

@@ -571,4 +571,74 @@ Strict rules:
         val map = CARD_KEYS.associateWith { f.optString(it).ifBlank { UNKNOWN } }
         return Card(map, o.optInt("rm"), o.optString("b"), o.optLong("at"))
     }
+
+    // ---------- Saved aur hafte ke top 5 ----------
+
+    const val MAX_SAVED = 200
+    const val WEEK_COUNT = 5
+
+    /** Save ki hui khabar: khabar ki poori copy (taaki 45 din baad bhi rahe) + aapka note. */
+    class Saved(val item: Item, val note: String, val at: Long)
+
+    fun savedToJson(s: Saved): JSONObject = toJson(s.item).put("note", s.note).put("sat", s.at)
+
+    fun savedFromJson(o: JSONObject): Saved = Saved(fromJson(o), o.optString("note"), o.optLong("sat"))
+
+    fun encodeSaved(list: List<Saved>): String {
+        val a = JSONArray()
+        list.forEach { a.put(savedToJson(it)) }
+        return a.toString()
+    }
+
+    fun decodeSaved(s: String): List<Saved> = try {
+        val a = JSONArray(s)
+        (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { savedFromJson(it) }
+            .filter { it.item.id.isNotEmpty() && it.item.title.isNotEmpty() }
+    } catch (e: JSONException) {
+        emptyList()
+    }
+
+    /** Naya ya purana save: wahi khabar dobara save ho to jagah wahi, note badal jaata hai. Naye save pehle. */
+    fun withSaved(list: List<Saved>, item: Item, note: String, now: Long): List<Saved> {
+        val old = list.firstOrNull { it.item.id == item.id }
+        val one = Saved(item.copy(seen = true), note.trim().take(500), old?.at ?: now)
+        return (listOf(one) + list.filter { it.item.id != item.id }).take(MAX_SAVED)
+    }
+
+    /** Saved me khoj: title, note, source, tag, vishay, topic me. Khali khoj = sab. Naye save pehle. */
+    fun searchSaved(list: List<Saved>, query: String): List<Saved> {
+        val q = query.trim().lowercase()
+        return list.filter { s ->
+            q.isEmpty() || listOf(s.item.title, s.note, s.item.source, s.item.tags.joinToString(" "),
+                s.item.specialties.joinToString(" "), s.item.topics.joinToString(" ")).any { it.lowercase().contains(q) }
+        }.sortedByDescending { it.at }
+    }
+
+    /** Is hafte (pichhle 7 din) ki sabse badi 5 khabrein: score se, fir taaza. */
+    fun weekly(items: List<Item>, now: Long): List<Item> =
+        items.filter { it.date <= 0L || now - it.date <= 7 * DAY }
+            .sortedWith(compareByDescending<Item> { it.score }.thenByDescending { it.date })
+            .take(WEEK_COUNT)
+
+    fun weeklyText(items: List<Item>, now: Long): String =
+        "🩺 Is hafte ke " + items.size + " sabse bade badlav\n" +
+            items.mapIndexed { n, i -> "${n + 1}. ${i.title.take(140)} (${i.source}, ${ago(i.date, now)})" }.joinToString("\n")
+
+    /** Copy / share ke liye text: khabar, link, aapka note, aur card ho to uske khane. */
+    fun shareText(i: Item, note: String, card: Card?): String {
+        val sb = StringBuilder("🩺 ").append(i.title).append("\n").append(i.source)
+        if (i.date > 0) sb.append(" | ").append(SimpleDateFormat("d MMM yyyy", Locale.ENGLISH).format(java.util.Date(i.date)))
+        sb.append("\n").append(i.link)
+        if (note.isNotBlank()) sb.append("\n\nMera note: ").append(note.trim())
+        if (card != null) {
+            val titles = listOf("new" to "Kya naya hai", "change" to "Kya badla", "evidence" to "Evidence",
+                "practice" to "Ward/OPD", "india" to "India me", "exam" to "Exam pointer")
+            for ((key, title) in titles) {
+                val v = card.fields[key].orEmpty()
+                if (v.isNotEmpty() && v != UNKNOWN) sb.append("\n\n").append(title).append(": ").append(v)
+            }
+        }
+        sb.append("\n\n").append(DISCLAIMER)
+        return sb.toString()
+    }
 }

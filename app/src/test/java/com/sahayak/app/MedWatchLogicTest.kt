@@ -329,4 +329,70 @@ class MedWatchLogicTest {
         assertTrue(withAbstract.contains("Title: Drug X in heart failure") && withAbstract.contains("HR 0.78."))
         assertTrue(MedWatchLogic.sourceText(i, "").contains("Only the headline"))
     }
+
+    // ---------- Phase 4: saved aur hafte ke top 5 ----------
+
+    @Test fun savedKeepsNoteAndOrder() {
+        val a = item("a", "Semaglutide in heart failure")
+        val b = item("b", "Dengue guideline update")
+        var list = MedWatchLogic.withSaved(emptyList(), a, "  OPD me dekhna ", 100L)
+        list = MedWatchLogic.withSaved(list, b, "", 200L)
+        assertEquals(listOf("b", "a"), list.map { it.item.id })
+        assertEquals("OPD me dekhna", list[1].note)
+        // wahi khabar dobara save: jagah nahi badli, note badla, dohraav nahi
+        list = MedWatchLogic.withSaved(list, a, "naya note", 300L)
+        assertEquals(2, list.size)
+        assertEquals("naya note", list.first { it.item.id == "a" }.note)
+        assertEquals(100L, list.first { it.item.id == "a" }.at)
+    }
+
+    @Test fun savedSurvivesStorage() {
+        val list = MedWatchLogic.withSaved(emptyList(), item("a", "Dengue guideline update"), "yaad", 5L)
+        val back = MedWatchLogic.decodeSaved(MedWatchLogic.encodeSaved(list))
+        assertEquals(1, back.size)
+        assertEquals("Dengue guideline update", back[0].item.title)
+        assertEquals("yaad", back[0].note)
+        assertEquals(5L, back[0].at)
+        assertTrue(MedWatchLogic.decodeSaved("garbage").isEmpty())
+    }
+
+    @Test fun savedSearchLooksInNoteTitleAndTags() {
+        var list = MedWatchLogic.withSaved(emptyList(), item("a", "Semaglutide in heart failure"), "viva ke liye", 1L)
+        list = MedWatchLogic.withSaved(list, item("b", "FDA approves new obesity drug", source = "Reuters"), "", 2L)
+        assertEquals(2, MedWatchLogic.searchSaved(list, "").size)
+        assertEquals(listOf("a"), MedWatchLogic.searchSaved(list, "VIVA").map { it.item.id })
+        assertEquals(listOf("b"), MedWatchLogic.searchSaved(list, "reuters").map { it.item.id })
+        assertEquals(listOf("b"), MedWatchLogic.searchSaved(list, "approval").map { it.item.id })
+        assertTrue(MedWatchLogic.searchSaved(list, "zzz").isEmpty())
+    }
+
+    @Test fun weeklyTakesBestFiveOfLastSevenDays() {
+        val items = listOf(
+            item("g", "ADA releases new guidelines for diabetes care", ageDays = 2),
+            item("m", "Statins and dementia", ageDays = 3, source = "BMJ", types = listOf("Meta-Analysis")),
+            item("old", "ESC releases new guidelines for heart failure", ageDays = 20),
+            item("x1", "Local clinic opens", ageDays = 1),
+            item("x2", "Another local clinic opens", ageDays = 1),
+            item("x3", "Third local clinic opens", ageDays = 1),
+            item("x4", "Fourth local clinic opens", ageDays = 1)
+        )
+        val top = MedWatchLogic.weekly(items, now)
+        assertEquals(5, top.size)
+        assertFalse(top.any { it.id == "old" })
+        assertEquals("g", top[0].id)
+        assertTrue(MedWatchLogic.weeklyText(top, now).startsWith("🩺 Is hafte ke 5 sabse bade badlav\n1. "))
+        assertTrue(MedWatchLogic.weekly(emptyList(), now).isEmpty())
+    }
+
+    @Test fun shareTextHasLinkNoteCardAndDisclaimer() {
+        val i = item("a", "Drug X in heart failure")
+        val card = MedWatchLogic.parseCard("{\"new\":\"Naya trial aaya.\",\"exam\":\"pata nahi\"}", "Title: x", "title", 1L)
+        val text = MedWatchLogic.shareText(i, "mera note", card)
+        assertTrue(text.contains("https://x/a"))
+        assertTrue(text.contains("Mera note: mera note"))
+        assertTrue(text.contains("Kya naya hai: Naya trial aaya."))
+        assertFalse(text.contains("Exam pointer"))
+        assertTrue(text.endsWith(MedWatchLogic.DISCLAIMER))
+        assertFalse(MedWatchLogic.shareText(i, "", null).contains("Mera note"))
+    }
 }
