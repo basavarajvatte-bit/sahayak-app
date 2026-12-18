@@ -380,7 +380,7 @@ class MedWatchActivity : Activity() {
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(10)
         }
-        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val head = LinearLayout(this@MedWatchActivity).apply { orientation = LinearLayout.HORIZONTAL }
         head.addView(
             text((if (i.seen) "" else "🆕 ") + i.title, 16f, !i.seen),
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
