@@ -34,6 +34,7 @@ object MedWatch {
     private const val MAX_ALERTED = 400
     private const val CARD_GAP_MS = 4_000L
     private const val MAX_CARDS = 60
+    private const val MAX_SHORTS = 400
 
     private val busy = AtomicBoolean(false)
 
@@ -192,6 +193,71 @@ object MedWatch {
             ?: return CardResult(null, "AI ka jawab samajh nahi aaya. Dobara try karo.")
         saveCard(c, item.id, card)
         return CardResult(card, "")
+    }
+
+    // ---------- Favourites (heart) ----------
+
+    fun favs(c: Context): List<MedWatchLogic.Fav> =
+        MedWatchLogic.decodeFavs(prefs(c).getString("favs", "[]").orEmpty())
+
+    fun isFav(c: Context, id: String): Boolean = MedWatchLogic.isFav(favs(c), id)
+
+    /** Dil dabaya: pehle se tha to hata, warna jod. Ab: dil bhara hua hai ya nahi. */
+    @Synchronized
+    fun toggleFav(c: Context, item: MedWatchLogic.Item): Boolean {
+        val list = favs(c)
+        return if (MedWatchLogic.isFav(list, item.id)) {
+            prefs(c).edit().putString("favs", MedWatchLogic.encodeFavs(MedWatchLogic.withoutFav(list, item.id))).apply()
+            false
+        } else {
+            prefs(c).edit().putString(
+                "favs", MedWatchLogic.encodeFavs(MedWatchLogic.withFav(list, item, System.currentTimeMillis()))
+            ).apply()
+            true
+        }
+    }
+
+    // ---------- Chhota summary (2-3 line) ----------
+
+    private fun shortMap(c: Context): JSONObject = try {
+        JSONObject(prefs(c).getString("shorts", "{}").orEmpty())
+    } catch (e: JSONException) {
+        JSONObject()
+    }
+
+    fun shortOf(c: Context, id: String): String = shortMap(c).optString(id)
+
+    private fun saveShort(c: Context, id: String, text: String) {
+        val map = shortMap(c)
+        map.put(id, text)
+        while (map.length() > MAX_SHORTS) {
+            val first = map.keys().asSequence().firstOrNull() ?: break
+            map.remove(first)
+        }
+        prefs(c).edit().putString("shorts", map.toString()).apply()
+    }
+
+    /** Khabar ka 2-3 line summary: pehle yaad rakha hua, warna source text se AI. Fail ho to khaali. */
+    fun summary(c: Context, item: MedWatchLogic.Item): String {
+        shortOf(c, item.id).takeIf { it.isNotBlank() }?.let { return it }
+        val key = SecureStore(c.getSharedPreferences("sahayak", Context.MODE_PRIVATE)).load()
+        if (key.isEmpty()) return ""
+        var abstract = ""
+        if (item.id.startsWith("pm:")) {
+            val g = get(MedWatchLogic.efetchUrl(item.id.removePrefix("pm:")))
+            g.body?.let { abstract = MedWatchLogic.abstractFrom(it) }
+            pause(PUBMED_GAP_MS)
+        }
+        val source = MedWatchLogic.sourceText(item, abstract)
+        val wait = CARD_GAP_MS - (System.currentTimeMillis() - lastAi)
+        if (wait > 0) pause(wait)
+        val planner = Planner(GeminiLive.newClient(), key, 60L)
+        val raw = planner.medCard(MedWatchLogic.SHORT_RULES, source)
+        lastAi = System.currentTimeMillis()
+        if (raw == null) return ""
+        val text = MedWatchLogic.parseShort(raw, source)
+        if (text.isNotBlank()) saveShort(c, item.id, text)
+        return text
     }
 
     // ---------- Khud khoj, alert, digest ----------

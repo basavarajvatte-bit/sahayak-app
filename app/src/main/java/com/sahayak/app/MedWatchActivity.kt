@@ -37,6 +37,8 @@ class MedWatchActivity : Activity() {
     private lateinit var savedBox: LinearLayout
     private lateinit var weekList: LinearLayout
     private lateinit var savedList: LinearLayout
+    private lateinit var favBox: LinearLayout
+    private lateinit var favList: LinearLayout
     private lateinit var savedSearch: EditText
     private var tab = 0
     private lateinit var statusView: TextView
@@ -49,6 +51,8 @@ class MedWatchActivity : Activity() {
     private lateinit var topicInput: EditText
 
     private var filter = MedWatchLogic.F_ALL
+    private val triedShorts = HashSet<String>()
+    private var summarizing = false
     private var spec = ""
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -105,6 +109,7 @@ class MedWatchActivity : Activity() {
         val half = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         tabs.addView(tabButton("📰 Feed") { show(0) }, half)
         tabs.addView(tabButton("🏆 Hafta") { show(1) }, half)
+        tabs.addView(tabButton("❤️ Fav") { show(4) }, half)
         tabs.addView(tabButton("🔖 Saved") { show(2) }, half)
         tabs.addView(tabButton("⭐ Watch") { show(3) }, half)
         page.addView(tabs)
@@ -113,13 +118,16 @@ class MedWatchActivity : Activity() {
         watchBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         weekBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         savedBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        favBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         page.addView(feedBox)
         page.addView(weekBox)
         page.addView(savedBox)
+        page.addView(favBox)
         page.addView(watchBox)
         buildFeed()
         buildWeek()
         buildSaved()
+        buildFavs()
         buildWatch()
         show(0)
         if (MedWatch.lastRun(this) == 0L && !MedWatch.running) startRefresh()
@@ -149,11 +157,13 @@ class MedWatchActivity : Activity() {
         feedBox.visibility = if (tab == 0) View.VISIBLE else View.GONE
         weekBox.visibility = if (tab == 1) View.VISIBLE else View.GONE
         savedBox.visibility = if (tab == 2) View.VISIBLE else View.GONE
+        favBox.visibility = if (tab == 4) View.VISIBLE else View.GONE
         watchBox.visibility = if (tab == 3) View.VISIBLE else View.GONE
         when (tab) {
             0 -> render()
             1 -> renderWeek()
             2 -> renderSaved()
+            4 -> renderFavs()
             else -> renderTopics()
         }
     }
@@ -234,6 +244,30 @@ class MedWatchActivity : Activity() {
             if (s.note.isNotBlank()) box.addView(text("📝 " + s.note, 14f))
             savedList.addView(box)
         }
+        ensureSummaries(shown.map { it.item })
+    }
+
+    // ---------- Favourites (heart) ----------
+
+    private fun buildFavs() {
+        favBox.addView(text("❤️ Favourites", 18f, true))
+        favBox.addView(text("Dil wali khabrein, sabse nayi upar. Dil dobara dabao to hat jaayegi.", 13f, false, 0xFF55607A.toInt()))
+        favList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        favBox.addView(favList)
+    }
+
+    private fun renderFavs() {
+        if (!::favList.isInitialized) return
+        val now = System.currentTimeMillis()
+        val list = MedWatchLogic.favsNewest(MedWatch.favs(this))
+        val cards = MedWatch.cards(this)
+        favList.removeAllViews()
+        if (list.isEmpty()) {
+            favList.addView(text("Abhi koi favourite news nahi", 15f))
+            return
+        }
+        for (f in list) favList.addView(card(f.item, now, MedWatchLogic.examOf(cards[f.item.id])))
+        ensureSummaries(list.map { it.item })
     }
 
     // ---------- Feed ----------
@@ -314,7 +348,25 @@ class MedWatchActivity : Activity() {
         }
         val cards = MedWatch.cards(this)
         shown.take(MAX_SHOWN).forEach { listBox.addView(card(it, now, MedWatchLogic.examOf(cards[it.id]))) }
+        ensureSummaries(shown.take(MAX_SHOWN))
         if (shown.size > MAX_SHOWN) listBox.addView(text("Upar ki $MAX_SHOWN dikhayi. Filter lagao to aur milengi.", 13f, false, 0xFF55607A.toInt()))
+    }
+
+    /** Jis khabar ka summary nahi hai, uske liye background me banata hai (ek baar me 5, har khabar ek hi baar). */
+    private fun ensureSummaries(items: List<MedWatchLogic.Item>) {
+        if (summarizing) return
+        val need = items.filter { MedWatch.shortOf(this, it.id).isBlank() && it.id !in triedShorts }.take(SUMMARIES_PER_PASS)
+        if (need.isEmpty()) return
+        summarizing = true
+        need.forEach { triedShorts += it.id }
+        val app = applicationContext
+        worker.execute {
+            for (i in need) MedWatch.summary(app, i)
+            runOnUiThread {
+                summarizing = false
+                if (!isDestroyed) showTab()
+            }
+        }
     }
 
     private fun card(i: MedWatchLogic.Item, now: Long, exam: String = "") = LinearLayout(this).apply {
@@ -328,7 +380,35 @@ class MedWatchActivity : Activity() {
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(10)
         }
-        addView(text((if (i.seen) "" else "🆕 ") + i.title, 16f, !i.seen))
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        head.addView(
+            text((if (i.seen) "" else "🆕 ") + i.title, 16f, !i.seen),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        val fav = MedWatch.isFav(this@MedWatchActivity, i.id)
+        head.addView(TextView(this@MedWatchActivity).apply {
+            text = if (fav) "♥" else "♡"
+            textSize = 26f
+            setTextColor(if (fav) 0xFFE53935.toInt() else 0xFF9AA4B5.toInt())
+            setPadding(dp(12), 0, 0, 0)
+            setOnClickListener {
+                val on = MedWatch.toggleFav(this@MedWatchActivity, i)
+                Toast.makeText(
+                    this@MedWatchActivity,
+                    if (on) "❤️ Favourites me jod diya" else "Favourites se hata diya",
+                    Toast.LENGTH_SHORT
+                ).show()
+                showTab()
+            }
+        })
+        addView(head)
+        val short = MedWatch.shortOf(this@MedWatchActivity, i.id)
+        addView(
+            text(
+                if (short.isBlank()) "⏳ Summary ban rahi hai…" else short,
+                14f, false, 0xFF3B4557.toInt()
+            )
+        )
         val level = MedWatchLogic.level(i.score)
         if (level.isNotEmpty()) addView(text(level, 12f, true, if (i.score >= MedWatchLogic.ALERT_SCORE) 0xFFC62828.toInt() else 0xFFEF6C00.toInt()))
         val tags = i.tags.joinToString(" · ")
@@ -419,5 +499,6 @@ class MedWatchActivity : Activity() {
 
     companion object {
         private const val MAX_SHOWN = 60
+        private const val SUMMARIES_PER_PASS = 5
     }
 }

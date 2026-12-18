@@ -430,4 +430,44 @@ class MedWatchLogicTest {
         assertEquals("📝 Exam pointers\n1. Drug X in heart failure -> HR yaad rakho", list)
         assertEquals("", MedWatchLogic.examList(saved, emptyMap()))
     }
+
+    // ---------- Favourites (heart) aur chhota summary ----------
+
+    @Test fun heartAddsAndRemoves() {
+        val a = item("h1", "New heart failure drug")
+        val b = item("h2", "Dengue cases rising in Kerala")
+        var list = MedWatchLogic.withFav(emptyList(), a, 10L)
+        list = MedWatchLogic.withFav(list, b, 20L)
+        assertEquals(listOf("h2", "h1"), MedWatchLogic.favsNewest(list).map { it.item.id })
+        assertTrue(MedWatchLogic.isFav(list, "h1"))
+        list = MedWatchLogic.withFav(list, a, 30L)
+        assertEquals(2, list.size)
+        assertEquals(listOf("h1", "h2"), MedWatchLogic.favsNewest(list).map { it.item.id })
+        list = MedWatchLogic.withoutFav(list, "h1")
+        assertFalse(MedWatchLogic.isFav(list, "h1"))
+        assertEquals(1, list.size)
+        val back = MedWatchLogic.decodeFavs(MedWatchLogic.encodeFavs(list))
+        assertEquals(list.map { it.item.id }, back.map { it.item.id })
+        assertEquals(list[0].item.title, back[0].item.title)
+        assertEquals(emptyList<MedWatchLogic.Fav>(), MedWatchLogic.decodeFavs("garbage"))
+    }
+
+    @Test fun heartIsCapped() {
+        var list = emptyList<MedWatchLogic.Fav>()
+        for (n in 1..305) list = MedWatchLogic.withFav(list, item("f$n", "Khabar $n"), n.toLong())
+        assertEquals(MedWatchLogic.MAX_FAVS, list.size)
+        assertEquals("f305", MedWatchLogic.favsNewest(list).first().item.id)
+    }
+
+    @Test fun summaryJsonAndNumberGuard() {
+        val source = "Title: Statin trial\nAbstract:\nWe randomised 4,120 patients. MACE fell from 12.4% to 9.1%. Limitations: single centre."
+        val good = MedWatchLogic.parseShort("""{"summary":"Statin se MACE 9.1% hua. 4,120 mareez the."}""", source)
+        assertTrue(good.contains("9.1"))
+        val bad = MedWatchLogic.parseShort("""{"summary":"MACE 45% kam hua. Study single centre thi."}""", source)
+        assertFalse(bad.contains("45"))
+        assertTrue(bad.contains("single centre"))
+        assertEquals("", MedWatchLogic.parseShort("""{"summary":""}""", source))
+        assertTrue(MedWatchLogic.parseShort("MACE 9.1% hua", source).contains("9.1"))
+        assertTrue(MedWatchLogic.parseShort("""{"summary":"${"x".repeat(500)}"}""", source).length <= MedWatchLogic.SHORT_MAX)
+    }
 }
