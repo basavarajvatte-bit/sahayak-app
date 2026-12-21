@@ -95,6 +95,7 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.instagramButton).setOnClickListener {
             startActivity(YouTubeActivity.open(this, true))
         }
+        findViewById<Button>(R.id.peopleButton).setOnClickListener { startActivity(Intent(this, PeopleActivity::class.java)) }
         findViewById<Button>(R.id.watchButton).setOnClickListener {
             startActivity(Intent(this, WatchActivity::class.java))
         }
