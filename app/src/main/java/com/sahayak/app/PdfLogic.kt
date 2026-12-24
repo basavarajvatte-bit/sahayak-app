@@ -2,12 +2,17 @@ package com.sahayak.app
 
 /** PDF viewer ka chhota hisaab (screen se alag, taaki test ho sake). */
 object PdfLogic {
-    val ZOOMS = listOf(1.0f, 1.5f, 2.0f, 3.0f)
+    const val MIN_ZOOM = 1.0f
+    const val MAX_ZOOM = 4.0f
+    val ZOOMS = listOf(1.0f, 1.5f, 2.0f, 3.0f, 4.0f)
+
+    /** Zoom hamesha 100% se 400% ke beech rahe. */
+    fun clampZoom(z: Float): Float = z.coerceIn(MIN_ZOOM, MAX_ZOOM)
 
     fun zoomIn(z: Float): Float = ZOOMS.firstOrNull { it > z + 0.01f } ?: ZOOMS.last()
 
-    /** Double tap: 100% par ho to 200%, warna wapas 100%. */
-    fun doubleTapZoom(z: Float): Float = if (z < 1.25f) 2.0f else 1.0f
+    /** Double tap: kitna bhi zoom ho to wapas 100% (asli size); 100% par ho to 200%. */
+    fun doubleTapZoom(z: Float): Float = if (z > 1.05f) 1.0f else 2.0f
 
     fun zoomOut(z: Float): Float = ZOOMS.lastOrNull { it < z - 0.01f } ?: ZOOMS.first()
 

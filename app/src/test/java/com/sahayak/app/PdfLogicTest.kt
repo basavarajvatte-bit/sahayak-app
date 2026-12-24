@@ -7,12 +7,24 @@ import org.junit.Test
 class PdfLogicTest {
     @Test fun zoomSteps() {
         assertEquals(1.5f, PdfLogic.zoomIn(1.0f))
-        assertEquals(3.0f, PdfLogic.zoomIn(3.0f))
+        assertEquals(4.0f, PdfLogic.zoomIn(3.0f))
+        assertEquals(4.0f, PdfLogic.zoomIn(4.0f))
+        assertEquals(2.0f, PdfLogic.zoomIn(1.73f))
         assertEquals(1.0f, PdfLogic.zoomOut(1.5f))
         assertEquals(1.0f, PdfLogic.zoomOut(1.0f))
+        assertEquals(3.0f, PdfLogic.zoomOut(3.4f))
         assertEquals(2.0f, PdfLogic.doubleTapZoom(1.0f))
+        assertEquals(2.0f, PdfLogic.doubleTapZoom(1.03f))
+        assertEquals(1.0f, PdfLogic.doubleTapZoom(1.1f))
         assertEquals(1.0f, PdfLogic.doubleTapZoom(2.0f))
         assertEquals(1.0f, PdfLogic.doubleTapZoom(1.5f))
+        assertEquals(1.0f, PdfLogic.doubleTapZoom(3.7f))
+    }
+
+    @Test fun zoomStaysInRange() {
+        assertEquals(1.0f, PdfLogic.clampZoom(0.4f))
+        assertEquals(2.5f, PdfLogic.clampZoom(2.5f))
+        assertEquals(4.0f, PdfLogic.clampZoom(9f))
     }
 
     @Test fun labelsAndTitles() {

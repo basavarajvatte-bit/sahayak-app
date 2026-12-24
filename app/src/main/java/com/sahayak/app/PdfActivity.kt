@@ -1,5 +1,8 @@
 package com.sahayak.app
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ComponentCallbacks2
@@ -22,7 +25,11 @@ import android.provider.OpenableColumns
 import android.text.InputType
 import android.util.LruCache
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewTreeObserver
+import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
@@ -82,6 +89,8 @@ class PdfActivity : Activity() {
     private var source: Uri? = null
     private var count = 0
     private var zoom = 1.0f
+    // Zoom badalne se pehle wala zoom: naya saaf page banne tak purani tasveer dikhti rahe (khali safed na chamke)
+    private var prevZoom = 1.0f
     // Khuli hui PDF ka size (bytes); pata na ho to -1. "Chhoti karo" me purana-naya size dikhane ke liye.
     private var sizeBytes = -1L
 
@@ -161,14 +170,14 @@ class PdfActivity : Activity() {
         }
         bar.addView(title)
         val buttons = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        buttons.addView(small("➖") { setZoom(PdfLogic.zoomOut(zoom)) })
+        buttons.addView(small("➖") { zoomFromCenter(PdfLogic.zoomOut(zoom)) })
         zoomText = TextView(this).apply {
             textSize = 14f
             setTextColor(0xFF667085.toInt())
             setPadding(dp(4), 0, dp(4), 0)
         }
         buttons.addView(zoomText)
-        buttons.addView(small("➕") { setZoom(PdfLogic.zoomIn(zoom)) })
+        buttons.addView(small("➕") { zoomFromCenter(PdfLogic.zoomIn(zoom)) })
         pageText = TextView(this).apply {
             textSize = 14f
             setTextColor(0xFF1D2433.toInt())
@@ -404,6 +413,8 @@ class PdfActivity : Activity() {
                     cache.evictAll()
                     // Naya PDF: zoom 100% se shuru
                     zoom = 1.0f
+                    prevZoom = 1.0f
+                    resetLive()
                     zoomText.text = "100%"
                     list.layoutParams = list.layoutParams.apply { width = resources.displayMetrics.widthPixels }
                     scroller.scrollTo(0, 0)
@@ -418,7 +429,8 @@ class PdfActivity : Activity() {
                     val saved = PdfLogic.unpackResume(getSharedPreferences(PREFS, MODE_PRIVATE).getString(key, null))
                     if (saved != null) {
                         val savedPage = saved.first.coerceIn(0, n - 1)
-                        if (saved.second != 1.0f) setZoom(saved.second)
+                        val savedZoom = PdfLogic.clampZoom(saved.second)
+                        if (savedZoom != 1.0f) setZoom(savedZoom)
                         this.list.setSelection(savedPage)
                         pageText.text = PdfLogic.pageLabel(savedPage + 1, n)
                     }
@@ -551,8 +563,11 @@ class PdfActivity : Activity() {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) cache.evictAll()
     }
 
-    /** Zoom badlo. fx, fy = jis jagah ungli ne double tap kiya (list ke andar); wahi jagah screen par wahin rahe. */
-    private fun setZoom(z: Float, fx: Float = -1f, fy: Float = -1f) {
+    /**
+     * Zoom badlo. fx, fy = page par wo jagah (list ke andar) jo zoom ke baad destX, destY par (scroller ke andar)
+     * dikhni chahiye. destX/destY na do to wo jagah screen par wahin rahegi jahan abhi hai.
+     */
+    private fun setZoom(z: Float, fx: Float = -1f, fy: Float = -1f, destX: Float = Float.NaN, destY: Float = Float.NaN) {
         if (z == zoom || renderer == null) return
         val f = z / zoom
         val y = if (fy >= 0) fy.toInt() else 0
@@ -560,22 +575,179 @@ class PdfActivity : Activity() {
         if (pos == AbsListView.INVALID_POSITION) pos = list.firstVisiblePosition
         val child = list.getChildAt(pos - list.firstVisiblePosition)
         val inside = if (child != null) y - child.top else 0
-        val screenX = if (fx >= 0) fx - scroller.scrollX else 0f
+        val screenX = when {
+            !destX.isNaN() -> destX
+            fx >= 0 -> fx - scroller.scrollX
+            else -> 0f
+        }
+        val screenY = if (!destY.isNaN()) destY else y.toFloat()
+        prevZoom = zoom
         zoom = z
         zoomText.text = "${(z * 100).toInt()}%"
-        cache.evictAll()
+        pruneCache()
         list.layoutParams = list.layoutParams.apply { width = (resources.displayMetrics.widthPixels * z).toInt() }
         adapter.notifyDataSetChanged()
-        list.setSelectionFromTop(pos, (y - inside * f).toInt())
+        list.setSelectionFromTop(pos, (screenY - inside * f).toInt())
         val newX = if (fx >= 0) (fx * f - screenX).toInt() else (scroller.scrollX * f).toInt()
-        scroller.post { scroller.scrollTo(newX.coerceAtLeast(0), 0) }
+        // Layout poora hone ke baad, par screen par banne se pehle: scroll lagao aur khinchav hatao (jhatka na lage)
+        scroller.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                val o = scroller.viewTreeObserver
+                if (o.isAlive) o.removeOnPreDrawListener(this)
+                scroller.scrollTo(newX.coerceAtLeast(0), 0)
+                resetLive()
+                return true
+            }
+        })
     }
 
-    /** Double tap: chhota ho to 200% (tap wali jagah par), bada ho to wapas 100%. */
+    /** Purane zoom ke page-tasveer hata do, bas abhi wale aur pichhle zoom ki rakho (memory bachti hai). */
+    private fun pruneCache() {
+        val keep1 = "@$zoom"
+        val keep2 = "@$prevZoom"
+        for (k in cache.snapshot().keys) if (!k.endsWith(keep1) && !k.endsWith(keep2)) cache.remove(k)
+    }
+
+    // ----- Smooth zoom: ungli ke saath pages turant khinchte hain, saaf tasveer baad me banti hai -----
+
+    private val loc = IntArray(2)
+    private var zoomAnim: ValueAnimator? = null
+    private var swallow = false
+    private var curEvent: MotionEvent? = null
+    private var pinchS = 1f
+    private var pinchAx = 0f
+    private var pinchAy = 0f
+    private var pinchDx = 0f
+    private var pinchDy = 0f
+
+    /** Khinchav hata do (pages apni asli jagah par). */
+    private fun resetLive() {
+        if (!::list.isInitialized) return
+        list.scaleX = 1f
+        list.scaleY = 1f
+        list.translationX = 0f
+        list.translationY = 0f
+    }
+
+    /**
+     * Pages ko sirf khincho (GPU se, turant). s = kitna bada (1 = jaisa hai). (ax, ay) = page ki wo jagah (list ke andar)
+     * jo (destX, destY) par (scroller ke andar) dikhni chahiye. Aakhir me setZoom bilkul yahi jagah banata hai.
+     */
+    private fun applyLive(s: Float, ax: Float, ay: Float, destX: Float, destY: Float) {
+        val newW = resources.displayMetrics.widthPixels * zoom * s
+        val maxX = maxOf(0f, newW - scroller.width)
+        val sx = (ax * s - destX).coerceIn(0f, maxX)
+        list.pivotX = 0f
+        list.pivotY = 0f
+        list.scaleX = s
+        list.scaleY = s
+        list.translationX = scroller.scrollX - sx
+        list.translationY = destY - ay * s
+    }
+
+    /** Zoom pakka karo: saaf pages banao. */
+    private fun commitZoom(z: Float, ax: Float, ay: Float, destX: Float, destY: Float) {
+        val target = Math.round(PdfLogic.clampZoom(z) * 100) / 100f
+        if (renderer == null || Math.abs(target - zoom) < 0.005f) {
+            resetLive()
+            zoomText.text = "${(zoom * 100).toInt()}%"
+            return
+        }
+        setZoom(target, ax, ay, destX, destY)
+    }
+
+    /** Naram animation ke saath zoom (double tap, ➕ ➖). (ax, ay) = list ke andar wo jagah jo screen par wahin rahe. */
+    private fun animateZoom(target: Float, ax: Float, ay: Float) {
+        val t = PdfLogic.clampZoom(target)
+        if (renderer == null || zoomAnim != null || Math.abs(t - zoom) < 0.005f) return
+        val z0 = zoom
+        val destX = ax - scroller.scrollX
+        val total = Math.log((t / z0).toDouble()).toFloat()
+        val anim = ValueAnimator.ofFloat(0f, 1f)
+        anim.duration = 220
+        anim.interpolator = DecelerateInterpolator()
+        anim.addUpdateListener { a ->
+            val s = Math.exp((total * (a.animatedValue as Float)).toDouble()).toFloat()
+            applyLive(s, ax, ay, destX, ay)
+            zoomText.text = "${(z0 * s * 100).toInt()}%"
+        }
+        anim.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                zoomAnim = null
+                commitZoom(t, ax, ay, destX, ay)
+            }
+        })
+        zoomAnim = anim
+        anim.start()
+    }
+
+    /** ➕ ➖ : screen ke beech wali jagah ko pakad ke zoom. */
+    private fun zoomFromCenter(target: Float) {
+        animateZoom(target, scroller.scrollX + scroller.width / 2f, scroller.height / 2f)
+    }
+
+    /** Do ungli se pinch: jitna chaho utna zoom (100% se 400%), ungliyon ke saath page khinchta hai. */
+    private val pinch by lazy {
+        ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(d: ScaleGestureDetector): Boolean {
+                if (renderer == null || zoomAnim != null) return false
+                scroller.getLocationInWindow(loc)
+                val fx = d.focusX - loc[0]
+                val fy = d.focusY - loc[1]
+                if (fx < 0 || fy < 0 || fx > scroller.width || fy > scroller.height) return false
+                pinchS = 1f
+                pinchAx = fx + scroller.scrollX
+                pinchAy = fy
+                pinchDx = fx
+                pinchDy = fy
+                swallow = true
+                cancelChildren()
+                return true
+            }
+
+            override fun onScale(d: ScaleGestureDetector): Boolean {
+                pinchS = (pinchS * d.scaleFactor).coerceIn(PdfLogic.MIN_ZOOM / zoom, PdfLogic.MAX_ZOOM / zoom)
+                scroller.getLocationInWindow(loc)
+                pinchDx = d.focusX - loc[0]
+                pinchDy = d.focusY - loc[1]
+                applyLive(pinchS, pinchAx, pinchAy, pinchDx, pinchDy)
+                zoomText.text = "${(zoom * pinchS * 100).toInt()}%"
+                return true
+            }
+
+            override fun onScaleEnd(d: ScaleGestureDetector) {
+                commitZoom(zoom * pinchS, pinchAx, pinchAy, pinchDx, pinchDy)
+            }
+        }).apply { isQuickScaleEnabled = false }
+    }
+
+    /** Pinch shuru hote hi list/scroller ka chal raha scroll roko (wo ungli ka kaam nahi ab). */
+    private fun cancelChildren() {
+        val e = curEvent ?: return
+        val c = MotionEvent.obtain(e)
+        c.action = MotionEvent.ACTION_CANCEL
+        super.dispatchTouchEvent(c)
+        c.recycle()
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        // Animation chal rahi ho to nayi ungli ko abhi mat suno
+        if (zoomAnim != null && ev.actionMasked == MotionEvent.ACTION_DOWN) swallow = true
+        curEvent = ev
+        pinch.onTouchEvent(ev)
+        if (swallow) {
+            val a = ev.actionMasked
+            if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) swallow = false
+            return true
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    /** Double tap: kitna bhi zoom ho, wapas 100% (asli size); 100% par ho to 200% (tap wali jagah par). */
     private val taps by lazy {
         android.view.GestureDetector(this, object : android.view.GestureDetector.SimpleOnGestureListener() {
             override fun onDoubleTap(e: android.view.MotionEvent): Boolean {
-                setZoom(PdfLogic.doubleTapZoom(zoom), e.x, e.y)
+                animateZoom(PdfLogic.doubleTapZoom(zoom), e.x, e.y)
                 return true
             }
         })
@@ -610,6 +782,11 @@ class PdfActivity : Activity() {
     }
 
     override fun onDestroy() {
+        zoomAnim?.let {
+            it.removeAllListeners()
+            it.cancel()
+        }
+        zoomAnim = null
         openId++
         main.removeCallbacks(hideNote)
         indexer.shutdownNow()
@@ -722,7 +899,8 @@ class PdfActivity : Activity() {
             if (have != null) {
                 view.setImageBitmap(have)
             } else {
-                view.setImageBitmap(null)
+                // Naya saaf page banne tak pichhle zoom ki tasveer (khinchi hui) dikhao, khali safed nahi
+                view.setImageBitmap(if (prevZoom != z) cache.get("$position@$prevZoom") else null)
                 view.setBackgroundColor(Color.WHITE)
                 queueRender(view, position, z, key)
             }
