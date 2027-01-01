@@ -165,6 +165,13 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".AnimeConvertActivity"
+            android:exported="false"
+            android:hardwareAccelerated="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".YtDoctorActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />

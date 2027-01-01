@@ -67,6 +67,8 @@ class VideoActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(page) })
         page.addView(text("Idea Video", 24f, true))
         page.addView(text("Write your idea. Sahayak writes a small story and makes an animated video on this phone.", 14f))
+        page.addView(button("🎨 Video to Anime") { startActivity(Intent(this@VideoActivity, AnimeConvertActivity::class.java)) })
+        page.addView(text("Pick a video from your phone and Sahayak turns it into an anime video, on this phone.", 13f))
         idea = EditText(this).apply {
             hint = "For example: Baby dances in the jungle and meets a happy frog"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
